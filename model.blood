@@ -1,0 +1,197 @@
+// [INPUT]: depends on dockview.docker (Container, Act); dockview.logs.Line
+// [OUTPUT]: provides State, Msg, News, Job, update(state, msg), apply(state, news), can(state, act), picked_row(state)
+// [POS]: view state of dockview and every rule that changes it. No I/O: work for the background goes to State.jobs.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.model
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+/// What the user did.
+@derive(Copy, Eq)
+pub enum Msg {
+    Refresh
+    /// Opens or closes the container whose `key_of` this is.
+    Pick(u64)
+    Close
+    Do(dockview.docker.Act)
+    /// Shows the log this many points above its end.
+    Scroll(u64)
+    Dismiss
+}
+
+/// What a background task found out.
+pub enum News {
+    Listed(Vec<dockview.docker.Container>)
+    ListFailed { why: str, offline: bool }
+    Logged { id: str, lines: Vec<dockview.logs.Line> }
+    LogFailed { id: str, why: str }
+    /// `why` is "" when the action worked.
+    Acted { id: str, name: str, act: dockview.docker.Act, why: str }
+}
+
+/// What a background task has to do.
+pub enum Job {
+    Poll
+    /// Reads the log of this container until the next Watch. "" reads none.
+    Watch(str)
+    Act { id: str, name: str, act: dockview.docker.Act }
+}
+
+pub struct Busy {
+    pub id: str
+    pub act: dockview.docker.Act
+}
+
+pub struct State {
+    pub rows: Vec<dockview.docker.Container> = []
+    /// The engine answered at least once since it was last offline.
+    pub loaded: bool = false
+    /// Why the newest list read failed, or "".
+    pub trouble: str = ""
+    /// The id and name of the open container, or "".
+    pub picked: str = ""
+    pub picked_name: str = ""
+    pub lines: Vec<dockview.logs.Line> = []
+    pub log_loaded: bool = false
+    pub log_trouble: str = ""
+    /// Points between the log's end and the pane's lower edge. 0 follows new lines.
+    pub log_up: u64 = 0
+    pub busy: Vec<Busy> = []
+    /// The result of the newest failed action or a lost container, or "".
+    pub notice: str = ""
+    /// Work the caller takes out and hands to the background.
+    pub jobs: Vec<Job> = []
+}
+
+// ----------------------------------------------------------------------------
+// Queries
+// ----------------------------------------------------------------------------
+
+/// A copyable stand-in for a container id, so that a click names its container and not a row number.
+pub fn key_of(id: str) -> u64 { std.hash.fnv1a(id) }
+
+pub fn busy_with(s: State, id: str) -> Option<dockview.docker.Act> {
+    for b in s.busy { if b.id == id { return .Some(b.act) } }
+    .None
+}
+
+pub fn picked_row(s: State) -> Option<u64> {
+    if s.picked.is_empty() { return .None }
+    for i in 0..s.rows.len() { if s.rows[i].id == s.picked { return .Some(i) } }
+    .None
+}
+
+/// True when `act` makes sense for the open container now.
+pub fn can(s: State, act: dockview.docker.Act) -> bool {
+    let .Some(i) = picked_row(s) else { return false }
+    if !s.trouble.is_empty() || busy_with(s, s.picked).is_some() { return false }
+    let state = s.rows[i].state.clone()
+    let up = state == "running" || state == "restarting" || state == "paused"
+    match act {
+        .Start => !up && state != "removing"
+        .Stop => up
+        .Restart => up
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Changes
+// ----------------------------------------------------------------------------
+
+priv fn open(mut s: State, id: str, name: str) {
+    s.picked = id.clone()
+    s.picked_name = name.clone()
+    s.lines = []
+    s.log_loaded = false
+    s.log_trouble = ""
+    s.log_up = 0
+    s.jobs.push(.Watch(id.clone()))
+}
+
+pub fn update(mut s: State, msg: Msg) {
+    match msg {
+        .Refresh => s.jobs.push(.Poll)
+        .Close => open(mut s, "", "")
+        .Dismiss => s.notice = ""
+        .Scroll(up) => s.log_up = up
+        .Pick(key) => {
+            for i in 0..s.rows.len() {
+                if key_of(s.rows[i].id) != key { continue }
+                let id = s.rows[i].id.clone()
+                let name = s.rows[i].name.clone()
+                if id == s.picked { open(mut s, "", "") } else { open(mut s, id, name) }
+                return
+            }
+        }
+        .Do(act) => {
+            if !can(s, act) { return }
+            let id = s.picked.clone()
+            s.notice = ""
+            s.busy.push(Busy { id: id.clone(), act })
+            s.jobs.push(.Act { id, name: s.picked_name.clone(), act })
+        }
+    }
+}
+
+/// Keeps the open container open across a new list. A recreated container has a new id and the same name.
+priv fn follow(mut s: State) {
+    if s.picked.is_empty() || picked_row(s).is_some() { return }
+    for i in 0..s.rows.len() {
+        if s.rows[i].name == s.picked_name {
+            let id = s.rows[i].id.clone()
+            let name = s.rows[i].name.clone()
+            open(mut s, id, name)
+            return
+        }
+    }
+    s.notice = "${s.picked_name} was removed"
+    open(mut s, "", "")
+}
+
+/// Takes in `news`. Returns false when nothing on screen changes.
+pub fn apply(mut s: State, move news: News) -> bool {
+    match move news {
+        .Listed(rows) => {
+            if s.loaded && s.trouble.is_empty() && s.rows == rows { return false }
+            s.rows = move rows
+            s.loaded = true
+            s.trouble = ""
+            follow(mut s)
+            true
+        }
+        .ListFailed { why, offline } => {
+            if s.trouble == why { return false }
+            s.trouble = move why
+            if offline {
+                s.rows = []
+                s.loaded = false
+                if !s.picked.is_empty() { open(mut s, "", "") }
+            }
+            true
+        }
+        .Logged { id, lines } => {
+            // Rows the user scrolled up to stay still, so the log takes in new lines only while it follows.
+            if id != s.picked || (s.log_loaded && s.log_up > 0) { return false }
+            if s.log_loaded && s.log_trouble.is_empty() && s.lines == lines { return false }
+            s.lines = move lines
+            s.log_loaded = true
+            s.log_trouble = ""
+            true
+        }
+        .LogFailed { id, why } => {
+            if id != s.picked || s.log_trouble == why { return false }
+            s.log_trouble = move why
+            true
+        }
+        .Acted { id, name, act, why } => {
+            let left: Vec<Busy> = []
+            for b in s.busy { if b.id != id { left.push(Busy { id: b.id.clone(), act: b.act }) } }
+            s.busy = left
+            if !why.is_empty() { s.notice = "Could not ${act.word()} ${name}: ${why}" }
+            s.jobs.push(.Poll)
+            true
+        }
+    }
+}

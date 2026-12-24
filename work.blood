@@ -1,0 +1,75 @@
+// [INPUT]: depends on dockview.docker (Engine, list, act, tail); dockview.model (News, Job); std.sync.Channel; std.tasks
+// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop
+// [POS]: background side of dockview. main.blood forks the loops. They alone wait for the engine, and answer with News.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.work
+
+/// Time between two reads of the container list.
+priv const POLL_NS: u64 = 2_000_000_000
+/// Time between two reads of the open log.
+priv const LOG_NS: u64 = 1_000_000_000
+
+pub struct Deed {
+    pub id: str
+    pub name: str
+    pub act: dockview.docker.Act
+}
+
+/// Gives one job to the task that does it. Never waits.
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, move job: dockview.model.Job) {
+    match move job {
+        .Poll => { let _ = poke.try_send(1) }
+        .Watch(id) => { let _ = watch.try_send(move id) }
+        .Act { id, name, act } => { let _ = deeds.try_send(Deed { id, name, act }) }
+    }
+}
+
+/// Reads the list now, on every poke, and every `POLL_NS`.
+pub fn poll_loop(news: std.sync.Channel<dockview.model.News>, poke: std.sync.Channel<u8>) needs { dockview.docker.Engine } {
+    loop {
+        let found: dockview.model.News = try { .Listed(dockview.docker.list()?) } catch {
+            dockview.docker.Error.Offline => .ListFailed { why: dockview.docker.Error.Offline.words(), offline: true }
+            e => .ListFailed { why: e.words(), offline: false }
+        }
+        if news.send(move found).is_err() { return }
+        if poke.recv_timeout(POLL_NS) is .Err(.Closed) { return }
+    }
+}
+
+@derive(Copy)
+priv enum Order { Read, Quit }
+
+/// Waits for the next read of the log, and sets `id` to the container watched last.
+priv fn next_order(watch: std.sync.Channel<str>, mut id: str) -> Order {
+    let wait: u64 = if id.is_empty() { 3_600_000_000_000 } else { LOG_NS }
+    match move watch.recv_timeout(wait) {
+        .Ok(next) => { id = move next }
+        .Err(why) => { if why is .Closed { return .Quit } }
+    }
+    // Clicks that arrived during a slow read: only the last one counts.
+    while move watch.try_recv() is .Ok(next) { id = move next }
+    .Read
+}
+
+/// Reads the log of the newest watched container every `LOG_NS`.
+pub fn log_loop(news: std.sync.Channel<dockview.model.News>, watch: std.sync.Channel<str>) needs { dockview.docker.Engine } {
+    let id = std.text.show(0u64)
+    id.clear()
+    loop {
+        if next_order(watch, mut id) is .Quit { return }
+        if id.is_empty() { continue }
+        let found: dockview.model.News = try { .Logged { id: id.clone(), lines: dockview.docker.tail(id)? } } catch {
+            e => .LogFailed { id: id.clone(), why: e.words() }
+        }
+        if news.send(move found).is_err() { return }
+    }
+}
+
+/// Runs actions one after the other. Several of these loops share the queue.
+pub fn act_loop(news: std.sync.Channel<dockview.model.News>, deeds: std.sync.Channel<Deed>) needs { dockview.docker.Engine } {
+    loop {
+        let deed = try { deeds.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let why = try { dockview.docker.act(deed.id, deed.act)?; "" } catch { e => e.words() }
+        if news.send(.Acted { id: deed.id.clone(), name: deed.name.clone(), act: deed.act, why }).is_err() { return }
+    }
+}

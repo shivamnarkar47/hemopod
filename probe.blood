@@ -1,14 +1,37 @@
-// [INPUT]: depends on dockview.load; dockview.docker.Engine.Pipe; dockview.npipe.Kernel
-// [OUTPUT]: provides main, a second entry that prints the container list on stdout
-// [POS]: headless check of the engine connection, beside the window in main.blood
+// [INPUT]: depends on dockview.docker (list, tail, act, pipe_of, Engine.Pipe); dockview.npipe.Kernel; std.tasks.PoolTasks
+// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe start|stop|restart ID`
+// [POS]: console face of the engine client, beside the window in main.blood. fake/e2e.mjs drives it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.probe
 
-pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let s = provide { dockview.docker.Engine.Pipe, dockview.npipe.Kernel } { dockview.load() }
-    if !s.failed.is_empty() { std.sys.Stdio.eprintln("dockview: ${s.failed}"); return 1 }
-    for c in s.rows {
-        std.sys.Stdio.write_out("${c.project}\t${c.name}\t${c.state}\n")?
+priv fn act_named(word: str) -> Option<dockview.docker.Act> {
+    if word == "start" { .Some(.Start) } else if word == "stop" { .Some(.Stop) } else if word == "restart" { .Some(.Restart) } else { .None }
+}
+
+priv fn answer(args: Vec<str>) -> str needs { dockview.docker.Engine } fails { dockview.docker.Error } {
+    let out = ""
+    if args.len() == 0 {
+        for c in dockview.docker.list()? { out.push("${c.project}\t${c.name}\t${c.state}\n") }
+        return out
     }
+    if args.len() != 2 { fail .Reply("usage: probe [logs|start|stop|restart ID]") }
+    if args[0] == "logs" {
+        for l in dockview.docker.tail(args[1])? { out.push("${if l.err { "err" } else { "out" }}\t${l.text}\n") }
+        return out
+    }
+    let .Some(a) = act_named(args[0]) else { fail .Reply("unknown command ${args[0]}") }
+    dockview.docker.act(args[1], a)?
+    "done\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let text = try {
+        let pipe = dockview.docker.pipe_of(std.sys.Env.var("DOCKER_HOST"))?
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, dockview.npipe.Kernel, dockview.docker.Engine.Pipe(move pipe) } { answer(args)? }
+    } catch {
+        e => { std.sys.Stdio.eprintln("dockview: ${e.words()}"); return 1 }
+    }
+    std.sys.Stdio.write_out(text)?
     0
 }

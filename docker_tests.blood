@@ -58,3 +58,27 @@ test "ports come out in one order whatever order the engine sends" {
         assert all[0].ports == all[1].ports
     }
 }
+
+test "a body shorter than its promised length is refused" {
+    provide { dockview.docker.Engine.Canned("HTTP/1.0 200 OK\r\ncontent-LENGTH: 10\r\n\r\n[]") } {
+        let got = try { dockview.docker.list()?; "listed" } catch { e => e.words() }
+        assert got.contains("cut short at 2 of 10")
+    }
+}
+
+test "an action on a container already in the wanted state succeeds" {
+    provide { dockview.docker.Engine.Canned("HTTP/1.0 304 Not Modified\r\n\r\n") } { dockview.docker.act("a", .Stop)? }
+}
+
+test "the engine's own message reaches the user" {
+    let e = dockview.docker.Error.Status { code: 409, body: "{\"message\":\"name in use\"}" }
+    assert e.words() == "name in use"
+    assert dockview.docker.Error.Status { code: 502, body: "<html>" }.words().contains("502")
+}
+
+test "DOCKER_HOST selects a named pipe and nothing else" {
+    assert dockview.docker.pipe_of(.None)? == dockview.docker.PIPE
+    assert dockview.docker.pipe_of(.Some("npipe:////./pipe/other"))? == r"\\.\pipe\other"
+    let refused = try { dockview.docker.pipe_of(.Some("tcp://1.2.3.4:2375"))? } catch { e => e.words() }
+    assert refused.contains("reads only npipe")
+}

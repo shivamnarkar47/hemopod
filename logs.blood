@@ -1,0 +1,121 @@
+// [INPUT]: depends on std.bytes.Bytes
+// [OUTPUT]: provides Line, lines_of(body, framed), clean(raw), wrap(lines, cols)
+// [POS]: pure log decoding of dockview. docker.blood feeds it reply bytes, view.blood wraps its lines.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.logs
+
+@derive(Eq, Show)
+pub struct Line {
+    pub text: str
+    /// The line came from stderr.
+    pub err: bool
+}
+
+/// Characters kept of one line.
+priv const LINE_MAX: u64 = 4000
+priv const FRAME_HEAD: u64 = 8
+
+// ----------------------------------------------------------------------------
+// Stream frames
+// ----------------------------------------------------------------------------
+
+/// Appends `part` to the open line `open`, and moves every finished line to `out`.
+priv fn feed(part: [u8], err: bool, mut open: std.bytes.Bytes, mut out: Vec<Line>) {
+    let from: u64 = 0
+    for i in 0..part.len {
+        if part[i] == 10 {
+            open.push_bytes(part[from..i])
+            out.push(Line { text: clean(open.view_of()), err })
+            open.clear()
+            from = i + 1
+        }
+    }
+    open.push_bytes(part[from..part.len])
+}
+
+/// Splits a log reply into lines. `framed` replies carry an 8-byte head before each part: the
+/// stream number, three zeros and a big-endian length. A container with a TTY sends plain bytes.
+pub fn lines_of(body: [u8], framed: bool) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let plain = std.bytes.Bytes.new()
+    let error = std.bytes.Bytes.new()
+    if !framed {
+        feed(body, false, mut plain, mut out)
+    } else {
+        let at: u64 = 0
+        while at + FRAME_HEAD <= body.len {
+            let size = body[at + 4].to_u64() * 16_777_216 + body[at + 5].to_u64() * 65_536 + body[at + 6].to_u64() * 256 + body[at + 7].to_u64()
+            let start = at + FRAME_HEAD
+            let end = if start + size > body.len { body.len } else { start + size }
+            if body[at] == 2 { feed(body[start..end], true, mut error, mut out) } else { feed(body[start..end], false, mut plain, mut out) }
+            at = end
+        }
+    }
+    if plain.len() > 0 { out.push(Line { text: clean(plain.view_of()), err: false }) }
+    if error.len() > 0 { out.push(Line { text: clean(error.view_of()), err: true }) }
+    out
+}
+
+// ----------------------------------------------------------------------------
+// Text
+// ----------------------------------------------------------------------------
+
+/// The index just past the escape sequence that starts at `i`.
+priv fn past_escape(b: [u8], i: u64) -> u64 {
+    if i + 1 >= b.len { return b.len }
+    let kind = b[i + 1]
+    let at = i + 2
+    if kind == 91 {
+        // CSI ends at a byte in 0x40..0x7E.
+        while at < b.len && (b[at] < 64 || b[at] > 126) { at += 1 }
+        return if at < b.len { at + 1 } else { b.len }
+    }
+    if kind == 93 {
+        // OSC ends at BEL or at ESC \.
+        while at < b.len {
+            if b[at] == 7 { return at + 1 }
+            if b[at] == 27 { return if at + 2 < b.len { at + 2 } else { b.len } }
+            at += 1
+        }
+        return b.len
+    }
+    at
+}
+
+/// One log line as plain text: no escape sequences or control bytes, tabs as spaces, and only
+/// what a carriage return leaves visible.
+pub fn clean(raw: [u8]) -> str {
+    let end = raw.len
+    while end > 0 && raw[end - 1] == 13 { end -= 1 }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < end {
+        let c = raw[i]
+        if c == 27 { i = past_escape(raw[0..end], i); continue }
+        if c == 13 { out.clear() }
+        else if c == 9 { out.push_str("    ") }
+        else if c >= 32 && c != 127 { out.push_byte(c) }
+        i += 1
+    }
+    let text = out.into_str_lossy()
+    if text.len() <= LINE_MAX { return text }
+    "${text[0..text.floor_char_boundary(LINE_MAX)]}…"
+}
+
+/// Breaks lines so that none has more than `cols` characters.
+pub fn wrap(lines: Vec<Line>, cols: u64) -> Vec<Line> {
+    let width = if cols < 20 { 20 } else { cols }
+    let out: Vec<Line> = []
+    for l in lines {
+        if l.text.len() <= width { out.push(Line { text: l.text.clone(), err: l.err }); continue }
+        let part = ""
+        let n: u64 = 0
+        for c in l.text.chars() {
+            if n == width { out.push(Line { text: part.clone(), err: l.err }); part = ""; n = 0 }
+            part.push_scalar(c)
+            n += 1
+        }
+        if n > 0 { out.push(Line { text: part, err: l.err }) }
+    }
+    out
+}

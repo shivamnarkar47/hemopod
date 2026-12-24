@@ -1,0 +1,107 @@
+// [INPUT]: depends on dockview.model
+// [OUTPUT]: provides tests of selection, actions, log following and failure states
+// [POS]: test sibling of model.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.model_tests
+
+priv fn box(id: str, name: str, state: str) -> dockview.docker.Container {
+    dockview.docker.Container { id: id.clone(), name: name.clone(), project: "p", image: "i", state: state.clone(), status: "", ports: [] }
+}
+
+/// Two containers, with "web" open and no work left over.
+priv fn opened() -> dockview.model.State {
+    let s = dockview.model.State {}
+    let _ = dockview.model.apply(mut s, .Listed([box("a1", "web", "running"), box("b2", "db", "exited")]))
+    dockview.model.update(mut s, .Pick(dockview.model.key_of("a1")))
+    s.jobs.clear()
+    s
+}
+
+priv fn line(text: str) -> dockview.logs.Line { dockview.logs.Line { text: text.clone(), err: false } }
+
+test "a click opens a container and a second click closes it" {
+    let s = opened()
+    assert s.picked == "a1" && s.picked_name == "web"
+    dockview.model.update(mut s, .Pick(dockview.model.key_of("a1")))
+    assert s.picked == ""
+    assert s.jobs[0] is .Watch(_)
+}
+
+test "a click on a container that is gone does nothing" {
+    let s = opened()
+    dockview.model.update(mut s, .Pick(dockview.model.key_of("zz")))
+    assert s.picked == "a1" && s.jobs.len() == 0
+}
+
+test "an unchanged list changes nothing on screen" {
+    let s = opened()
+    assert !dockview.model.apply(mut s, .Listed([box("a1", "web", "running"), box("b2", "db", "exited")]))
+    assert dockview.model.apply(mut s, .Listed([box("a1", "web", "exited"), box("b2", "db", "exited")]))
+}
+
+test "an action runs once until the engine answers" {
+    let s = opened()
+    assert dockview.model.can(s, .Stop) && dockview.model.can(s, .Restart) && !dockview.model.can(s, .Start)
+    dockview.model.update(mut s, .Do(.Stop))
+    dockview.model.update(mut s, .Do(.Stop))
+    dockview.model.update(mut s, .Do(.Restart))
+    assert s.jobs.len() == 1 && s.busy.len() == 1
+    assert dockview.model.apply(mut s, .Acted { id: "a1", name: "web", act: .Stop, why: "" })
+    assert s.busy.len() == 0 && s.notice == ""
+    assert s.jobs[1] is .Poll
+}
+
+test "a failed action says what failed and frees the container" {
+    let s = opened()
+    dockview.model.update(mut s, .Do(.Stop))
+    let _ = dockview.model.apply(mut s, .Acted { id: "a1", name: "web", act: .Stop, why: "denied" })
+    assert s.notice == "Could not stop web: denied"
+    assert dockview.model.can(s, .Stop)
+}
+
+test "a recreated container stays open under its new id" {
+    let s = opened()
+    let _ = dockview.model.apply(mut s, .Listed([box("c3", "web", "running")]))
+    assert s.picked == "c3"
+    assert s.jobs[0] is .Watch(_)
+}
+
+test "a removed container closes with a notice" {
+    let s = opened()
+    let _ = dockview.model.apply(mut s, .Listed([box("b2", "db", "exited")]))
+    assert s.picked == "" && s.notice == "web was removed"
+}
+
+test "a slow engine keeps the list and blocks actions, a stopped engine clears it" {
+    let s = opened()
+    let _ = dockview.model.apply(mut s, .ListFailed { why: "slow", offline: false })
+    assert s.rows.len() == 2 && s.picked == "a1" && !dockview.model.can(s, .Stop)
+    let _ = dockview.model.apply(mut s, .ListFailed { why: "off", offline: true })
+    assert s.rows.len() == 0 && s.picked == "" && !s.loaded
+    let _ = dockview.model.apply(mut s, .Listed([box("a1", "web", "running")]))
+    assert s.trouble == "" && s.loaded && s.notice == ""
+}
+
+test "log lines of another container are dropped" {
+    let s = opened()
+    assert !dockview.model.apply(mut s, .Logged { id: "b2", lines: [line("x")] })
+    assert !s.log_loaded
+}
+
+test "scrolling up holds the log still until it follows again" {
+    let s = opened()
+    assert dockview.model.apply(mut s, .Logged { id: "a1", lines: [line("1")] })
+    dockview.model.update(mut s, .Scroll(3))
+    assert !dockview.model.apply(mut s, .Logged { id: "a1", lines: [line("2")] })
+    dockview.model.update(mut s, .Scroll(0))
+    assert dockview.model.apply(mut s, .Logged { id: "a1", lines: [line("2")] })
+    assert s.lines[0].text == "2"
+}
+
+test "a log failure goes away with the next good read" {
+    let s = opened()
+    let _ = dockview.model.apply(mut s, .LogFailed { id: "a1", why: "slow" })
+    assert s.log_trouble == "slow"
+    let _ = dockview.model.apply(mut s, .Logged { id: "a1", lines: [] })
+    assert s.log_trouble == ""
+}

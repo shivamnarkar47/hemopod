@@ -1,6 +1,6 @@
-// [INPUT]: depends on dockview.npipe.exchange; std.json
-// [OUTPUT]: provides service Engine (get), layers Engine.Pipe and Engine.Canned, Container, Port, Error, list()
-// [POS]: Docker Engine API client of dockview. main.blood calls list(). It draws nothing.
+// [INPUT]: depends on dockview.npipe.exchange; dockview.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
+// [OUTPUT]: provides service Engine (call), layers Engine.Pipe and Engine.Canned, Container, Port, Act, Error, pipe_of(), list(), act(), tail()
+// [POS]: Docker Engine API client of dockview. work.blood calls it from background tasks. It draws nothing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.docker
 
@@ -9,7 +9,11 @@ namespace dockview.docker
 // ----------------------------------------------------------------------------
 
 pub const PIPE: str = r"\\.\pipe\docker_engine"
-pub const MAX_REPLY: u64 = 33_554_432
+
+priv const LIST_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 33_554_432, ms: 10_000 }
+priv const LOG_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 8_388_608, ms: 10_000 }
+/// A container may take its whole stop grace period before the engine answers.
+priv const ACT_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 1_048_576, ms: 120_000 }
 
 @derive(Show)
 pub enum Error {
@@ -17,59 +21,129 @@ pub enum Error {
     Offline
     /// The pipe refused or broke the connection.
     Io(str)
-    /// The engine answered with a status other than 2xx.
+    /// The engine did not answer within this many milliseconds.
+    Slow(u64)
+    /// The reply passed this many bytes.
+    Large(u64)
+    /// The engine answered with a status other than 2xx or 304.
     Status { code: u64, body: str }
     /// The bytes are not the reply this client expects.
     Reply(str)
+    /// The window is closing.
+    Cancelled
 }
 
-pub service Engine {
-    /// The raw HTTP reply to `GET path`.
-    fn get(path: str) -> std.bytes.Bytes from {} fails { Error };
+/// What to tell the user about `e`.
+pub fn Error.words(e: Error) -> str {
+    match e {
+        .Offline => "Docker engine is not running"
+        .Io(why) => "Cannot talk to the Docker engine: ${why}"
+        .Slow(ms) => "The Docker engine did not answer within ${ms / 1000} s"
+        .Large(max) => "The Docker engine sent more than ${max / 1_048_576} MB"
+        .Status { code, body } => {
+            let fault: Result<Fault, std.json.Bad> = try std.json.decode<Fault>(body)
+            match fault {
+                .Ok(f) => f.message.clone()
+                .Err(_) => "The Docker engine answered with status ${code}"
+            }
+        }
+        .Reply(why) => "Unexpected reply from the Docker engine: ${why}"
+        .Cancelled => "Cancelled"
+    }
+}
+
+@derive(std.Json)
+priv struct Fault { message: str }
+
+pub shareable service Engine {
+    /// The raw HTTP reply to `method path`.
+    fn call(method: str, path: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes from {} fails { Error };
 }
 
 /// HTTP/1.0 makes the engine close the connection after an unchunked body, so end of stream ends the reply.
-priv fn request_for(path: str) -> str {
-    "GET ${path} HTTP/1.0\r\nHost: docker\r\nAccept: application/json\r\n\r\n"
+priv fn request_for(method: str, path: str) -> str {
+    "${method} ${path} HTTP/1.0\r\nHost: docker\r\nContent-Length: 0\r\n\r\n"
 }
 
-pub layer Engine.Pipe: Engine needs { dockview.npipe.Kernel } {
-    fn get(path: str) -> std.bytes.Bytes fails { Error } {
-        let req = std.bytes.of_str(request_for(path))
+pub layer Engine.Pipe(move pipe: str): Engine needs { dockview.npipe.Kernel, std.sys.Clock, std.tasks.Tasks } {
+    fn call(method: str, path: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes fails { Error } {
+        let req = std.bytes.of_str(request_for(method, path))
         try {
-            dockview.npipe.exchange(PIPE, req, MAX_REPLY)?
+            dockview.npipe.exchange(pipe, req, limit)?
         } catch {
             std.sys.IoError { kind: .NotFound, .. } => fail .Offline
             std.sys.IoError { kind, .. } => fail .Io("${kind}")
-            dockview.npipe.TooLarge { max } => fail .Reply("longer than ${max} bytes")
+            dockview.npipe.TooLarge { max } => fail .Large(max)
+            dockview.npipe.TimedOut { ms } => fail .Slow(ms)
+            std.tasks.Cancelled {} => fail .Cancelled
         }
     }
 }
 
 pub layer Engine.Canned(move reply: str): Engine {
-    fn get(path: str) -> std.bytes.Bytes fails { Error } {
-        let _ = path
+    fn call(method: str, path: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes fails { Error } {
+        let _ = (method.len(), path.len(), limit)
         let b = std.bytes.Bytes.new()
         b.push_str(reply)
         b
     }
 }
 
+/// The pipe path in a `DOCKER_HOST` value, or the default pipe when it is not set.
+pub fn pipe_of(host: Option<str>) -> str fails { Error } {
+    let text = host.clone() ?? ""
+    if text.is_empty() { return PIPE.clone() }
+    if !text.starts_with("npipe:////./pipe/") { fail .Reply("DOCKER_HOST is ${text}, and dockview reads only npipe:////./pipe/NAME") }
+    let path = text[8..text.len()].clone()
+    path.replace("/", "\\").clone()
+}
+
 // ----------------------------------------------------------------------------
 // HTTP reply
 // ----------------------------------------------------------------------------
 
-/// The body of a 2xx reply.
-pub fn body_of(raw: std.bytes.Bytes) -> str fails { Error } {
-    let text = try { raw.to_str()? } catch { std.Malformed { .. } => fail .Reply("not UTF-8") }
-    let split = try { text.find("\r\n\r\n")? } catch { NotFound => fail .Reply("no end of headers") }
-    let head = text[0..split].clone()
-    let body = text[split + 4..text.len()].clone()
-    let words = head.lines()[0].split(" ")
+pub struct Reply {
+    /// The Content-Type value, or "".
+    pub kind: str
+    pub body: std.bytes.Bytes
+}
+
+priv fn head_end(raw: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i + 4 <= raw.len {
+        if raw[i] == 13 && raw[i + 1] == 10 && raw[i + 2] == 13 && raw[i + 3] == 10 { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// The value of header `name`, matched without case, or "".
+priv fn header_of(lines: Vec<str>, name: str) -> str {
+    for l in lines {
+        if l.len() > name.len() && l.byte(name.len()) == 58 && std.text.ascii_lower_str(l[0..name.len()].clone()).clone() == name {
+            return l[name.len() + 1..l.len()].trim().clone()
+        }
+    }
+    ""
+}
+
+/// Splits a raw reply, and fails on a bad status or on a body shorter than its Content-Length.
+pub fn reply_of(raw: std.bytes.Bytes) -> Reply fails { Error } {
+    let bytes = raw.view_of()
+    let found = head_end(bytes)
+    let .Some(end) = found else { fail .Reply("no end of headers") }
+    let head = std.text.from_utf8_lossy(bytes[0..end])
+    let lines = head.lines()
+    let words = lines[0].split(" ")
     if words.len() < 2 || !words[0].starts_with("HTTP/1.") { fail .Reply("bad status line") }
-    let code = try { std.num.parse_u64(words[1])? } catch { _ => fail .Reply("bad status code") }
-    if code < 200 || code > 299 { fail .Status { code, body } }
-    body
+    let code = std.num.parse_u64(words[1]) ?? 0
+    if code < 100 || code > 599 { fail .Reply("bad status code") }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(bytes[end + 4..bytes.len])
+    if code != 304 && (code < 200 || code > 299) { fail .Status { code, body: body.into_str_lossy() } }
+    let promised = std.num.parse_u64(header_of(lines, "content-length")) ?? 0
+    if code != 304 && body.len() < promised { fail .Reply("cut short at ${body.len()} of ${promised} bytes") }
+    Reply { kind: header_of(lines, "content-type"), body }
 }
 
 // ----------------------------------------------------------------------------
@@ -84,6 +158,7 @@ pub struct Port {
     @std.Json(rename: "Type") pub proto: str = "tcp"
 }
 
+@derive(Eq)
 pub struct Container {
     pub id: str
     pub name: str
@@ -142,7 +217,8 @@ priv fn container_of(w: Wire) -> Container {
 
 /// Every container, stopped ones included, ordered by project and then name.
 pub fn list() -> Vec<Container> from {} needs { Engine } fails { Error } {
-    let body = body_of(Engine.get("/containers/json?all=1")?)?
+    let reply = reply_of(Engine.call("GET", "/containers/json?all=1", LIST_LIMIT)?)?
+    let body = reply.body.into_str_lossy()
     let wire = try { std.json.decode<Vec<Wire>>(body)? } catch {
         std.json.Bad { field, expected, found, .. } => fail .Reply("container list: field ${field ?? "?"} wants ${expected}, found ${found}")
     }
@@ -150,4 +226,34 @@ pub fn list() -> Vec<Container> from {} needs { Engine } fails { Error } {
     for w in wire { all.push(container_of(w)) }
     all.sort_by { a, b => "${a.project}/${a.name}".cmp("${b.project}/${b.name}") }
     all
+}
+
+// ----------------------------------------------------------------------------
+// Actions and logs
+// ----------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub enum Act { Start, Stop, Restart }
+
+/// The path word of the API call.
+pub fn Act.word(a: Act) -> str {
+    match a { .Start => "start", .Stop => "stop", .Restart => "restart" }
+}
+
+/// Runs `a` on container `id` and returns when the engine is done. A container already in the wanted state succeeds.
+pub fn act(id: str, a: Act) needs { Engine } fails { Error } {
+    let _ = reply_of(Engine.call("POST", "/containers/${id}/${a.word()}", ACT_LIMIT)?)?
+}
+
+priv fn tail_of(id: str, count: u64) -> Vec<dockview.logs.Line> from {} needs { Engine } fails { Error } {
+    let reply = reply_of(Engine.call("GET", "/containers/${id}/logs?stdout=1&stderr=1&tail=${count}", LOG_LIMIT)?)?
+    dockview.logs.lines_of(reply.body.view_of(), !reply.kind.contains("raw-stream"))
+}
+
+/// The newest log lines of container `id`, oldest first. Very long lines reduce how many come.
+pub fn tail(id: str) -> Vec<dockview.logs.Line> from {} needs { Engine } fails { Error } {
+    try { tail_of(id, 500)? } catch {
+        Error.Large(_) => tail_of(id, 25)?
+        e => fail e
+    }
 }
