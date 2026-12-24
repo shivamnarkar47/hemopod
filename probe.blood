@@ -1,5 +1,5 @@
-// [INPUT]: depends on dockview.docker (list, tail, act, pipe_of, Engine.Pipe); dockview.npipe.Kernel; std.tasks.PoolTasks
-// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe start|stop|restart ID`
+// [INPUT]: depends on dockview.docker (list, tail, meter, act, pipe_of, Engine.Pipe); dockview.npipe.Kernel; std.tasks.PoolTasks
+// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe start|stop|restart ID`
 // [POS]: console face of the engine client, beside the window in main.blood. fake/e2e.mjs drives it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.probe
@@ -14,10 +14,14 @@ priv fn answer(args: Vec<str>) -> str needs { dockview.docker.Engine } fails { d
         for c in dockview.docker.list()? { out.push("${c.project}\t${c.name}\t${c.state}\n") }
         return out
     }
-    if args.len() != 2 { fail .Reply("usage: probe [logs|start|stop|restart ID]") }
+    if args.len() != 2 { fail .Reply("usage: probe [logs|stats|start|stop|restart ID]") }
     if args[0] == "logs" {
         for l in dockview.docker.tail(args[1])? { out.push("${if l.err { "err" } else { "out" }}\t${l.text}\n") }
         return out
+    }
+    if args[0] == "stats" {
+        let m = dockview.docker.meter(args[1])?
+        return "${m.used}\t${m.engine}\t${m.cpus}\t${m.memory}\n"
     }
     let .Some(a) = act_named(args[0]) else { fail .Reply("unknown command ${args[0]}") }
     dockview.docker.act(args[1], a)?

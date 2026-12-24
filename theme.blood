@@ -1,0 +1,80 @@
+// [INPUT]: depends on ui (Color, Style, Font, motion); dockview.model.Msg
+// [OUTPUT]: provides the colours, the springs, Look and look_of(view)
+// [POS]: the one place for the visual values of dockview. Every drawing file reads it.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.theme
+
+// ----------------------------------------------------------------------------
+// Colours
+// ----------------------------------------------------------------------------
+
+pub fn bg() -> ui.Color { ui.Color.from_rgb(0x10141b, 1.0) }
+pub fn surface() -> ui.Color { ui.Color.from_rgb(0x181e27, 1.0) }
+pub fn raised() -> ui.Color { ui.Color.from_rgb(0x212936, 1.0) }
+pub fn pressed() -> ui.Color { ui.Color.from_rgb(0x2a3443, 1.0) }
+pub fn line() -> ui.Color { ui.Color.from_rgb(0x2c3645, 1.0) }
+pub fn text() -> ui.Color { ui.Color.from_rgb(0xe8edf3, 1.0) }
+pub fn muted() -> ui.Color { ui.Color.from_rgb(0x98a5b6, 1.0) }
+/// Processor figures everywhere.
+pub fn cpu() -> ui.Color { ui.Color.from_rgb(0x338ced, 1.0) }
+/// Memory figures everywhere.
+pub fn memory() -> ui.Color { ui.Color.from_rgb(0x00a888, 1.0) }
+pub fn good() -> ui.Color { ui.Color.from_rgb(0x3fbf5f, 1.0) }
+pub fn warning() -> ui.Color { ui.Color.from_rgb(0xfbb315, 1.0) }
+pub fn danger() -> ui.Color { ui.Color.from_rgb(0xf0605f, 1.0) }
+pub fn danger_fill() -> ui.Color { ui.Color.from_rgb(0xc23435, 1.0) }
+
+// ----------------------------------------------------------------------------
+// Springs: `enter` moves up to a larger number, `exit` down to a smaller one
+// ----------------------------------------------------------------------------
+
+/// A tile that grows into its page, and back.
+pub const PAGE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.42, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.34, bounce: 0.0 } }
+pub const SCROLL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.22, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.22, bounce: 0.0 } }
+pub const FOLD: ui.motion.Token = ui.motion.REFLOW
+pub const ASK: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.26, bounce: 0.12 }, exit: ui.motion.Spring { duration: 0.16, bounce: 0.0 } }
+/// A graph that moves on by one sample.
+pub const GRAPH: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.3, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.3, bounce: 0.0 } }
+
+// ----------------------------------------------------------------------------
+// Text and surfaces of one frame
+// ----------------------------------------------------------------------------
+
+pub const LOG_PT: f32 = 11.5
+
+@derive(Copy)
+pub struct Look {
+    pub body: ui.StyleId
+    pub strong: ui.StyleId
+    pub muted: ui.StyleId
+    pub small: ui.StyleId
+    pub warn: ui.StyleId
+    pub bad: ui.StyleId
+    pub head: ui.StyleId
+    pub title: ui.StyleId
+    pub figure: ui.StyleId
+    pub log: ui.StyleId
+    pub log_err: ui.StyleId
+    pub card: ui.StyleId
+}
+
+priv fn ink(size: f32, face: u8, color: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }
+}
+
+pub fn look_of(mut v: ui.View<dockview.model.Msg>) -> Look {
+    Look {
+        body: v.style(ink(13.0, ui.FACE_REGULAR, text()))
+        strong: v.style(ink(13.0, ui.FACE_SEMIBOLD, text()))
+        muted: v.style(ink(12.0, ui.FACE_REGULAR, muted()))
+        small: v.style(ink(11.0, ui.FACE_REGULAR, muted()))
+        warn: v.style(ink(12.0, ui.FACE_SEMIBOLD, warning()))
+        bad: v.style(ink(12.0, ui.FACE_SEMIBOLD, danger()))
+        head: v.style(ink(15.0, ui.FACE_SEMIBOLD, text()))
+        title: v.style(ink(22.0, ui.FACE_SEMIBOLD, text()))
+        figure: v.style(ink(26.0, ui.FACE_SEMIBOLD, text()))
+        log: v.style(ink(LOG_PT, ui.FACE_MONO, text()))
+        log_err: v.style(ink(LOG_PT, ui.FACE_MONO, ui.Color.from_rgb(0xe3c4c2, 1.0)))
+        card: v.style(ui.Style { bg: .Some(surface()), radius: 10.0, clip_children: true })
+    }
+}

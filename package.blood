@@ -7,6 +7,9 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["CreateFileW", "WaitNamedPipeW", "PeekNamedPipe", "ReadFile", "WriteFile", "CloseHandle", "GetLastError"]
+        symbols: [
+            "CreateFileW", "WaitNamedPipeW", "PeekNamedPipe", "ReadFile", "WriteFile", "CloseHandle", "GetLastError",
+            "GetSystemTimes", "GlobalMemoryStatusEx", "GetDiskFreeSpaceExW", "GetActiveProcessorCount"
+        ]
     }
 }

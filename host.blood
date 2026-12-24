@@ -1,0 +1,104 @@
+// [INPUT]: depends on kernel32 (GetSystemTimes, GlobalMemoryStatusEx, GetDiskFreeSpaceExW, GetActiveProcessorCount); std.sys.utf8_to_utf16_nul
+// [OUTPUT]: provides read(drive) -> Reading, cpu_share(before, after), extern service Kernel
+// [POS]: reads this PC's processor, memory and disk. work.blood samples it. It knows nothing of Docker.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.host
+
+// ----------------------------------------------------------------------------
+// Win32 ABI
+// ----------------------------------------------------------------------------
+
+@derive(Copy)
+@repr(C)
+priv struct Wide { value: u64 }
+
+/// MEMORYSTATUSEX
+@derive(Copy)
+@repr(C)
+priv struct MemoryStatus {
+    size: u32
+    load: u32
+    total: u64
+    free: u64
+    total_page: u64
+    free_page: u64
+    total_virtual: u64
+    free_virtual: u64
+    free_extended: u64
+}
+
+priv const MEMORY_STATUS_BYTES: u32 = 64u32
+priv const ALL_GROUPS: u32 = 0xFFFFu32
+
+@target(os: "windows")
+pub shareable extern service Kernel {
+    priv fn system_times(mut idle: Option<Wide>, mut kernel: Option<Wide>, mut user: Option<Wide>) -> i32 = "GetSystemTimes";
+    priv fn memory_status(mut out: Option<MemoryStatus>) -> i32 = "GlobalMemoryStatusEx";
+    priv fn disk_space(@ptr path: [u16], mut free: Option<Wide>, mut total: Option<Wide>, mut all_free: Option<Wide>) -> i32 = "GetDiskFreeSpaceExW";
+    priv fn processors(group: u32) -> u32 = "GetActiveProcessorCount";
+}
+
+// ----------------------------------------------------------------------------
+// One reading
+// ----------------------------------------------------------------------------
+
+/// A value the system refuses to give stays 0.
+@derive(Copy, Eq, Show)
+pub struct Reading {
+    /// Time all processors spent idle, and in all, since the PC started. Unit: 100 ns.
+    pub idle: u64 = 0
+    pub spent: u64 = 0
+    pub cores: u64 = 0
+    pub memory_used: u64 = 0
+    pub memory_total: u64 = 0
+    pub disk_free: u64 = 0
+    pub disk_total: u64 = 0
+}
+
+priv fn value_of(w: Option<Wide>) -> u64 {
+    match w {
+        .Some(x) => x.value
+        .None => 0
+    }
+}
+
+/// Reads this PC now. `drive` is a root such as "C:\".
+pub fn read(drive: str) -> Reading needs { Kernel } {
+    let out = Reading { cores: Kernel.processors(ALL_GROUPS).to_u64() }
+
+    let idle: Option<Wide> = .Some(Wide { value: 0 })
+    let kernel: Option<Wide> = .Some(Wide { value: 0 })
+    let user: Option<Wide> = .Some(Wide { value: 0 })
+    if Kernel.system_times(mut idle, mut kernel, mut user) != 0 {
+        out.idle = value_of(idle)
+        // Kernel time includes idle time.
+        out.spent = value_of(kernel).wrapping_add(value_of(user))
+    }
+
+    let memory: Option<MemoryStatus> = .Some(MemoryStatus {
+        size: MEMORY_STATUS_BYTES, load: 0, total: 0, free: 0, total_page: 0, free_page: 0
+        total_virtual: 0, free_virtual: 0, free_extended: 0
+    })
+    if Kernel.memory_status(mut memory) != 0 && memory is .Some(m) && m.total >= m.free {
+        out.memory_total = m.total
+        out.memory_used = m.total - m.free
+    }
+
+    let wide = std.sys.utf8_to_utf16_nul(drive)
+    let free: Option<Wide> = .Some(Wide { value: 0 })
+    let total: Option<Wide> = .Some(Wide { value: 0 })
+    let all_free: Option<Wide> = .Some(Wide { value: 0 })
+    if Kernel.disk_space(wide.view_of(), mut free, mut total, mut all_free) != 0 {
+        out.disk_free = value_of(all_free)
+        out.disk_total = value_of(total)
+    }
+    out
+}
+
+/// The part of all processor time used between two readings, 0 to 1.
+pub fn cpu_share(before: Reading, after: Reading) -> f32 {
+    if after.spent <= before.spent || after.idle < before.idle { return 0.0 }
+    let spent = after.spent - before.spent
+    let idle = std.num.min(after.idle - before.idle, spent)
+    ((spent - idle).to_f64() / spent.to_f64()).to_f32()
+}

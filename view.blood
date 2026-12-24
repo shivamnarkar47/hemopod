@@ -1,135 +1,77 @@
-// [INPUT]: depends on dockview.model (State, Msg, can, busy_with, picked_row, key_of); dockview.logs.wrap; ui, ui.kit
-// [OUTPUT]: provides draw(state, view), ports_text
-// [POS]: the only drawing code of dockview. main.blood passes draw to the window runner.
+// [INPUT]: depends on dockview.home; dockview.detail; dockview.parts; dockview.theme; dockview.board; dockview.model
+// [OUTPUT]: provides draw(state, view), cancel_id()
+// [POS]: puts the window together: the home page, the page of one container that grows from its tile, the question before a stop, and the notice
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.view
 
-/// Fits the longest state word, "restarting", so container names line up.
-const STATE_WIDTH: f32 = 76.0
-const LOG_PT: f32 = 11.5
-const LOG_ROW: f32 = 16.0
-/// Height of the open container's pane without its log rows.
-const PANE_HEAD: f32 = 62.0
-const PAD: f32 = 20.0
+priv const ASK_W: f32 = 400.0
+/// The keyboard goes only to what shows, so the question starts with a trace of itself.
+priv const SEEN: f32 = 0.02
 
-@derive(Copy)
-priv struct Look {
-    muted: ui.StyleId
-    head: ui.StyleId
-    big: ui.StyleId
-    line: ui.StyleId
-    line_open: ui.StyleId
-    pane: ui.StyleId
-    log: ui.StyleId
-    log_err: ui.StyleId
-    warn: ui.StyleId
-}
-
-priv fn look_of(mut v: ui.View<dockview.model.Msg>) -> Look {
-    let t = ui.Theme.dark()
-    let mono = ui.Font.sized(LOG_PT, ui.FACE_MONO)
-    Look {
-        muted: v.style(ui.Style { color: .Some(t.muted) })
-        head: v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(t.muted), pad: ui.Insets.xy(0.0, 6.0) })
-        big: v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
-        line: v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.border), radius: 6.0, pad: ui.Insets.xy(12.0, 8.0), clip_children: true })
-        line_open: v.style(ui.Style { bg: .Some(t.border), border_w: 1.0, border: .Some(t.muted), radius: 6.0, pad: ui.Insets.xy(12.0, 8.0), clip_children: true })
-        pane: v.style(ui.Style { bg: .Some(t.surface), radius: 8.0, pad: ui.Insets.all(12.0), clip_children: true })
-        log: v.style(ui.Style { font: mono, color: .Some(t.text) })
-        log_err: v.style(ui.Style { font: mono, color: .Some(ui.Color.from_rgb(0xfca5a5, 1.0)) })
-        warn: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3b2a12, 1.0)), radius: 6.0, pad: ui.Insets.xy(12.0, 8.0), clip_children: true })
-    }
-}
-
-pub fn ports_text(c: dockview.docker.Container) -> str {
-    let out: Vec<str> = []
-    for p in c.ports {
-        if p.outside == 0 { continue }
-        let s = "${p.outside}:${p.inside}"
-        if !out.contains(s) { out.push(s) }
-    }
-    std.text.join(out, "  ")
-}
+/// The Cancel button of the question. main.blood gives it the keyboard, so that Enter does no harm.
+pub fn cancel_id() -> ui.Id { ui.key("root").child("ask").child("middle").child("panel").child("answers").child("cancel") }
 
 // ----------------------------------------------------------------------------
-// Parts
+// The page of one container
 // ----------------------------------------------------------------------------
 
-priv fn doing(act: dockview.docker.Act) -> str {
-    match act { .Start => "starting", .Stop => "stopping", .Restart => "restarting" }
-}
-
-priv fn row(c: dockview.docker.Container, s: dockview.model.State, k: Look, mut v: ui.View<dockview.model.Msg>) {
-    let busy = dockview.model.busy_with(s, c.id)
-    let style = if c.id == s.picked { k.line_open } else { k.line }
-    v.row("row", ui.Box { align: .Center, gap: 12.0, style }) { mut v =>
-        v.col("state_cell", ui.Box { w: .Fixed(STATE_WIDTH) }) { mut v =>
-            if busy is .Some(act) {
-                ui.kit.badge(mut v, "state", doing(act), .Warn, .Dark)
-            } else {
-                let tone: ui.kit.BadgeTone = if c.state == "running" { .Ok } else if c.state == "restarting" || c.state == "dead" { .Danger } else { .Neutral }
-                ui.kit.badge(mut v, "state", c.state, tone, .Dark)
-            }
-        }
-        v.label(c.name)
-        v.space()
-        v.text("ports", ports_text(c), k.muted)
-        v.text("status", c.status, k.muted)
-    }
-    v.on_click(.Pick(dockview.model.key_of(c.id)))
-}
-
-priv fn act_button(s: dockview.model.State, act: dockview.docker.Act, label: str, mut v: ui.View<dockview.model.Msg>) {
-    let look = ui.kit.ButtonStyle { size: .Sm, disabled: !dockview.model.can(s, act) }
-    ui.kit.button(mut v, act.word(), label, look, .Dark, .Do(act))
-}
-
-/// The open container: its actions, and the end of its log. Rows above the pane's edge are not built.
-priv fn pane(s: dockview.model.State, k: Look, height: f32, mut v: ui.View<dockview.model.Msg>) {
-    let char_w = v.measure_text("0000000000", ui.Font.sized(LOG_PT, ui.FACE_MONO)) / 10.0
-    let cols = if char_w > 0.0 { ((v.width() - 2.0 * PAD - 28.0) / char_w).to_u64() } else { 100 }
-    let rows = dockview.logs.wrap(s.lines, cols)
-    let fit = std.num.max((height - PANE_HEAD) / LOG_ROW, 1.0).to_u64()
-    let most = if rows.len() > fit { rows.len() - fit } else { 0 }
-    let up = std.num.min(s.log_up / LOG_ROW.to_u64(), most)
-    let end = rows.len() - up
-    let first = if end > fit { end - fit } else { 0 }
-
-    v.col("pane", ui.Box { h: .Fixed(height), gap: 10.0, style: k.pane }) { mut v =>
-        v.row("bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.label(s.picked_name)
-            if s.log_up > 0 { ui.kit.button(mut v, "latest", "Paused. Jump to latest", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Scroll(0)) }
-            v.space()
-            act_button(s, .Start, "Start", mut v)
-            act_button(s, .Stop, "Stop", mut v)
-            act_button(s, .Restart, "Restart", mut v)
-            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Close)
-        }
-        v.col("log", ui.Box { h: .Fill }) { mut v =>
-            if !s.log_trouble.is_empty() { v.text("log_trouble", s.log_trouble, k.muted) }
-            else if !s.log_loaded { v.text("log_wait", "Reading the log", k.muted) }
-            else if rows.len() == 0 { v.text("log_none", "This container has written no log", k.muted) }
-            else {
-                for i in first..end {
-                    v.row_ix(i - first, ui.Box { h: .Fixed(LOG_ROW) }) { mut v =>
-                        v.text("t", rows[i].text, if rows[i].err { k.log_err } else { k.log })
-                    }
+/// `p` runs from 0, the tile, to 1, the whole window.
+priv fn page(s: dockview.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let whole = ui.Rect.new(0.0, 0.0, w, h)
+    let lost = ui.Rect.new(w * 0.04, h * 0.04, w * 0.92, h * 0.92)
+    let r = dockview.board.between(match from { .Some(t) => t, .None => lost }, whole, p)
+    let in_view = dockview.parts.clamp((p - 0.2) / 0.5, 0.0, 1.0)
+    let shell = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(dockview.theme.surface(), dockview.theme.bg(), dockview.parts.clamp(p * 1.4, 0.0, 1.0)))
+        radius: dockview.board.lerp(10.0, 0.0, p), clip_children: true
+        opacity: if from is .Some(_) { 1.0 } else { p }
+        shadow_blur: 32.0, shadow_dy: 10.0, shadow_alpha: 0.45 * (1.0 - p)
+    })
+    v.col("page_at", ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.stack("shell", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: shell }) { mut v =>
+            if from is .Some(t) && p < 0.25 && dockview.model.picked_row(s) is .Some(i) {
+                let face = v.style(ui.Style { opacity: 1.0 - p / 0.25 })
+                v.col("face", ui.Box { w: .Fixed(t.w), h: .Fixed(t.h), gap: 5.0, style: face, pad: dockview.home.TILE_PAD }) { mut v =>
+                    dockview.home.tile_face(s, s.rows[i], k, mut v)
                 }
             }
+            let inside = v.style(ui.Style { opacity: in_view })
+            v.col("inside", ui.Box { w: .Fixed(w), h: .Fixed(h), style: inside }) { mut v => dockview.detail.draw(s, k, w, h, mut v) }
         }
     }
-    v.on_input { move e =>
-        match e.kind {
-            .Wheel { dy, precise, .. } => {
-                let limit = most * LOG_ROW.to_u64()
-                let now = std.num.min(s.log_up, limit)
-                // A mouse wheel notch is 24 points: twice that moves three rows. A trackpad moves one to one.
-                let size = (if dy < 0.0 { 0.0 - dy } else { dy }) * (if precise { 1.0 } else { 2.0 })
-                let step = std.num.max(size, 1.0).to_u64()
-                let next = if dy < 0.0 { std.num.min(now + step, limit) } else if now > step { now - step } else { 0 }
-                if next == s.log_up { .Take } else { .Send(.Scroll(next)) }
+}
+
+// ----------------------------------------------------------------------------
+// The question before a stop or a restart
+// ----------------------------------------------------------------------------
+
+priv fn ask(s: dockview.model.State, a: f32, w: f32, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: s.asking, bg: .Some(ui.Color.from_rgb(0x05070a, 0.6 * dockview.parts.clamp(a, 0.0, 1.0))) })
+    let (verb, what) = match s.ask {
+        .Restart => ("Restart", "It is unavailable until it is up again. The other containers keep running.")
+        _ => ("Stop", "It stays stopped until you start it again. The other containers keep running.")
+    }
+    v.stack("ask", ui.Box { w: .Fixed(w), h: .Fixed(h), style: scrim }) { mut v =>
+        v.rect("behind", ui.Box { w: .Fill, h: .Fill })
+        if s.asking { v.on_click(.Cancel) }
+        v.decorative()
+        let rise = (1.0 - a) * 18.0
+        v.row("middle", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: std.num.max(h * 0.32 + rise, 0.0), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true, blocks_input: s.asking, bg: .Some(dockview.theme.raised()), border_w: 1.0, border: .Some(dockview.theme.line())
+                radius: 14.0, pad: ui.Insets.all(22.0), opacity: dockview.parts.clamp(a, SEEN, 1.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5
+            })
+            v.col("panel", ui.Box { w: .Fixed(ASK_W), gap: 8.0, style: panel }) { mut v =>
+                v.describe_dialog()
+                if s.asking { v.key(.Escape, ui.Mods {}, .Cancel) }
+                v.text("title", "${verb} ${s.picked_name}?", k.head)
+                v.text_box("what", what, .Fill, .Hug, k.muted)
+                v.spacer("s", .Fill, .Fixed(8.0))
+                v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                    dockview.parts.button(mut v, "cancel", "Cancel", .Quiet, true, .Cancel)
+                    dockview.parts.button(mut v, "yes", verb, .Danger, true, .Confirm)
+                }
             }
-            _ => .Pass
         }
     }
 }
@@ -138,43 +80,37 @@ priv fn pane(s: dockview.model.State, k: Look, height: f32, mut v: ui.View<dockv
 // Window
 // ----------------------------------------------------------------------------
 
-pub fn draw(s: dockview.model.State, mut v: ui.View<dockview.model.Msg>) {
-    let k = look_of(mut v)
-    let root = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), pad: ui.Insets.all(PAD) })
-    let running: u64 = 0
-    for c in s.rows { if c.state == "running" { running += 1 } }
-    let tall = v.height()
-    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
-        v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-            v.text("title", "Containers", k.big)
-            if s.loaded { v.text("count", "${running} running of ${s.rows.len()}", k.muted) }
-            v.space()
-            ui.kit.button(mut v, "refresh", "Refresh", ui.kit.ButtonStyle {}, .Dark, .Refresh)
+priv fn notice(s: dockview.model.State, a: f32, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let bar = v.style(ui.Style {
+        bg: .Some(dockview.theme.raised()), border_w: 1.0, border: .Some(dockview.theme.line()), radius: 10.0, opacity: dockview.parts.clamp(a, 0.0, 1.0)
+        pad: ui.Insets { left: 16.0, top: 6.0, right: 6.0, bottom: 6.0, specified: true }, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4
+    })
+    v.row("notice_at", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: h - 24.0 - 46.0 * a, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("notice", ui.Box { w: .Hug, align: .Center, gap: 12.0, style: bar }) { mut v =>
+            v.text("text", s.notice, k.body)
+            dockview.parts.button(mut v, "dismiss", "Dismiss", .Quiet, true, .Dismiss)
         }
-        if !s.trouble.is_empty() {
-            v.row("trouble", ui.Box { style: k.warn }) { mut v =>
-                v.label(if s.loaded { "${s.trouble}. This list may be out of date." } else { s.trouble.clone() })
-            }
-        } else if !s.loaded {
-            v.text("wait", "Connecting to the Docker engine", k.muted)
-        }
-        if !s.notice.is_empty() {
-            v.row("notice", ui.Box { align: .Center, style: k.warn }) { mut v =>
-                v.label(s.notice)
-                v.space()
-                ui.kit.button(mut v, "dismiss", "Dismiss", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Dismiss)
-            }
-        }
-        v.scroll("list", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
-            for i in 0..s.rows.len() {
-                let starts = i == 0 || s.rows[i].project != s.rows[i - 1].project
-                v.col(s.rows[i].id, ui.Box { gap: 4.0 }) { mut v =>
-                    if starts { v.text("project", s.rows[i].project, k.head) }
-                    row(s.rows[i], s, k, mut v)
-                }
-            }
-        }
-        if !s.picked.is_empty() { pane(s, k, tall * 0.45, mut v) }
     }
-    if !s.picked.is_empty() { v.key(.Escape, ui.Mods {}, .Close) }
+}
+
+pub fn draw(s: dockview.model.State, mut v: ui.View<dockview.model.Msg>) {
+    let k = dockview.theme.look_of(mut v)
+    let w = v.width()
+    let h = v.height()
+    let p = v.spring("page", if s.open { 1.0 } else { 0.0 }, dockview.theme.PAGE)
+    let a = v.spring("ask", if s.asking { 1.0 } else { 0.0 }, dockview.theme.ASK)
+    let n = v.spring("notice", if s.noticed { 1.0 } else { 0.0 }, dockview.theme.ASK)
+    let plan = dockview.home.plan(s, w, h, mut v)
+    let root = v.style(ui.Style { bg: .Some(dockview.theme.bg()) })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        if p < 1.0 { dockview.home.draw(s, plan, p > 0.0, k, mut v) }
+        if p > 0.0 {
+            let dim = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x05070a, 0.5 * p)) })
+            v.rect("dim", ui.Box { h: .Fill, style: dim })
+            page(s, p, dockview.home.spot(s, plan), w, h, k, mut v)
+        }
+        if n > 0.0 { notice(s, n, h, k, mut v) }
+        if s.asking || a > 0.0 { ask(s, a, w, h, k, mut v) }
+    }
+    if s.open && !s.asking { v.key(.Escape, ui.Mods {}, .Close) }
 }

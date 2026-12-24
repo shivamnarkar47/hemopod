@@ -1,0 +1,222 @@
+// [INPUT]: depends on dockview.model (State, can, gauge_of); dockview.parts; dockview.theme; dockview.words; dockview.logs.wrap
+// [OUTPUT]: provides draw(state, look, width, height, view)
+// [POS]: the page of one container: its project on the left, then its actions, its resource use and its log
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.detail
+
+priv const RAIL_W: f32 = 212.0
+priv const RAIL_ROW: f32 = 32.0
+/// Below this window width the project list makes room for the log.
+priv const RAIL_FROM: f32 = 900.0
+priv const HEAD_H: f32 = 96.0
+priv const CARDS_H: f32 = 112.0
+priv const LOG_ROW: f32 = 17.0
+priv const GAP: f32 = 12.0
+
+// ----------------------------------------------------------------------------
+// The other containers of the project
+// ----------------------------------------------------------------------------
+
+/// The containers of the picked one's project, running ones first.
+priv fn family(s: dockview.model.State) -> Vec<u64> {
+    let row = dockview.model.picked_row(s)
+    let .Some(i) = row else { return [] }
+    for g in s.groups {
+        if g.name != s.rows[i].project { continue }
+        let all = g.live.clone()
+        for n in g.idle { all.push(n) }
+        return all
+    }
+    []
+}
+
+/// The names of the project over the mark that glides to the picked one.
+priv fn pile(s: dockview.model.State, all: Vec<u64>, total: f32, mark_y: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    v.stack("pile", ui.Box { h: .Fixed(total) }) { mut v =>
+        let mark = v.style(ui.Style { bg: .Some(dockview.theme.raised()), radius: 8.0 })
+        v.col("mark_at", ui.Box { pad: ui.Insets { left: 0.0, top: mark_y, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.rect("mark", ui.Box { h: .Fixed(RAIL_ROW), style: mark })
+        }
+        v.col("names", ui.Box {}) { mut v =>
+            for n in all {
+                let up = dockview.model.is_up(s.rows[n])
+                let dot = v.style(ui.Style { bg: .Some(if up { dockview.theme.good() } else { dockview.theme.line() }), corners: .Circle })
+                v.row(s.rows[n].id, ui.Box { h: .Fixed(RAIL_ROW), align: .Center, gap: 9.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
+                    v.text("name", dockview.words.short_name(s.rows[n].name, s.rows[n].project), if s.rows[n].id == s.picked { k.strong } else { k.muted })
+                }
+                v.on_click(.Open(dockview.model.key_of(s.rows[n].id)))
+            }
+        }
+    }
+}
+
+priv fn rail(s: dockview.model.State, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let all = family(s)
+    let at: u64 = 0
+    for n in 0..all.len() { if s.rows[all[n]].id == s.picked { at = n } }
+    let list_h = h - HEAD_H
+    let total = all.len().to_f32() * RAIL_ROW + dockview.board.PAD
+    let y = dockview.parts.glide(mut v, "rail_y", s.rail_y, total, list_h)
+    let mark_y = v.spring("mark", at.to_f32() * RAIL_ROW, ui.motion.GLIDE)
+    v.col("rail", ui.Box { w: .Fixed(RAIL_W), h: .Fill }) { mut v =>
+        v.col("head", ui.Box { h: .Fixed(HEAD_H), pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0, specified: true }, gap: 10.0 }) { mut v =>
+            dockview.parts.button(mut v, "back", "‹  All containers", .Plain, true, .Close)
+            if all.len() > 0 { v.text("project", s.rows[all[0]].project, k.muted) }
+        }
+        dockview.parts.scroller(mut v, "others", .Rail, false, RAIL_W, list_h, total, s.rail_y, y) { mut v =>
+            pile(s, all, total, mark_y, k, mut v)
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// The container
+// ----------------------------------------------------------------------------
+
+priv fn head(s: dockview.model.State, c: dockview.docker.Container, with_back: bool, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center, gap: 8.0 }) { mut v =>
+        if with_back { dockview.parts.button(mut v, "back", "‹  All containers", .Plain, true, .Close) }
+        v.col("who", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("name", dockview.words.short_name(c.name, c.project), k.title)
+            let word = match dockview.model.busy_with(s, c.id) {
+                .Some(act) => act.doing()
+                .None => c.status.clone()
+            }
+            v.text("status", if s.trouble.is_empty() { word } else { "${s.trouble}. What you see may be out of date." }, if s.trouble.is_empty() { k.muted } else { k.warn })
+        }
+        v.row("actions", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            if dockview.model.is_up(c) {
+                dockview.parts.button(mut v, "restart", "Restart", .Plain, dockview.model.can(s, .Restart), .Do(.Restart))
+                dockview.parts.button(mut v, "stop", "Stop", .Plain, dockview.model.can(s, .Stop), .Do(.Stop))
+            } else {
+                dockview.parts.button(mut v, "start", "Start", .Plain, dockview.model.can(s, .Start), .Do(.Start))
+            }
+        }
+    }
+}
+
+/// The words of a card: what it measures, when, and how much.
+priv struct Words {
+    name: str
+    note: str
+    figure: str
+}
+
+priv fn use_card(s: dockview.model.State, words: Words, id: dockview.model.Graph, series: dockview.model.Series, max: f32, w: f32, ink: ui.Color, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    v.col(words.name, ui.Box { w: .Fixed(w), h: .Fixed(CARDS_H), gap: 2.0, style: k.card, pad: ui.Insets { left: 16.0, top: 11.0, right: 16.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("caption", ui.Box { align: .Center }) { mut v =>
+            v.text("name", words.name, k.muted)
+            v.space()
+            v.text("note", words.note, k.small)
+        }
+        v.text("figure", words.figure, k.title)
+        v.space()
+        dockview.parts.graph(mut v, "graph", id, series, max, w - 32.0, 42.0, ink, s.look)
+    }
+}
+
+/// The value under the pointer, or the newest, and when it was.
+priv fn reading(s: dockview.model.State, id: dockview.model.Graph, series: dockview.model.Series) -> (f32, str) {
+    if s.look is .Some(p) && p.graph == id && p.back < series.values.len() {
+        return (series.values[series.values.len() - 1 - p.back], dockview.words.ago(p.back * dockview.model.SAMPLE_S))
+    }
+    (series.last(), "")
+}
+
+/// The top of a graph: a quarter above the highest value it shows, and at least `least`.
+priv fn ceiling(series: dockview.model.Series, least: f32) -> f32 {
+    let top = least
+    for x in series.values { top = std.num.max(top, x * 1.25) }
+    top
+}
+
+priv fn cards(s: dockview.model.State, c: dockview.docker.Container, w: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let one = (w - 2.0 * GAP) / 3.0
+    let empty = dockview.model.Series {}
+    let g = dockview.model.gauge_of(s, c.id)
+    let cpu = match g { .Some(n) => s.gauges[n].cores.clone(), .None => empty.clone() }
+    let memory = match g { .Some(n) => s.gauges[n].memory.clone(), .None => empty.clone() }
+    let threads = std.num.max(s.pc.cores, 1).to_f32()
+    v.row("cards", ui.Box { gap: GAP }) { mut v =>
+        let (x, when) = reading(s, .BoxCpu, cpu)
+        use_card(s, Words { name: "CPU", note: when, figure: if cpu.count > 0 { dockview.words.percent(x / threads) } else { "–" } }, .BoxCpu, cpu, ceiling(cpu, threads * 0.02), one, dockview.theme.cpu(), k, mut v)
+        let (m, at) = reading(s, .BoxMemory, memory)
+        use_card(s, Words { name: "Memory", note: at, figure: if memory.count > 0 { dockview.words.size(m.to_u64()) } else { "–" } }, .BoxMemory, memory, ceiling(memory, 1_048_576.0), one, dockview.theme.memory(), k, mut v)
+        v.col("facts", ui.Box { w: .Fixed(one), h: .Fixed(CARDS_H), gap: 4.0, style: k.card, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            v.text("image_name", "Image", k.muted)
+            v.text("image", c.image, k.body)
+            v.spacer("s", .Fill, .Fixed(2.0))
+            let ports = dockview.words.ports(c)
+            v.text("ports_name", "Ports, PC to container", k.muted)
+            v.text("ports", if ports.len() == 0 { "none open" } else { std.text.join(ports, "   ") }, k.body)
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Log
+// ----------------------------------------------------------------------------
+
+/// The rows in sight, below a spacer for those above.
+priv fn lines(rows: Vec<dockview.logs.Line>, y: f32, list_h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let first = std.num.max(y / LOG_ROW, 0.0).to_u64()
+    let end = std.num.min(first + (list_h / LOG_ROW).to_u64() + 2, rows.len())
+    v.spacer("above", .Fill, .Fixed(first.to_f32() * LOG_ROW))
+    for i in first..end {
+        v.row_ix(i, ui.Box { h: .Fixed(LOG_ROW) }) { mut v =>
+            v.text("t", rows[i].text, if rows[i].err { k.log_err } else { k.log })
+        }
+    }
+}
+
+priv fn log(s: dockview.model.State, w: f32, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let char_w = v.measure_text("0000000000", ui.Font.sized(dockview.theme.LOG_PT, ui.FACE_MONO)) / 10.0
+    let cols = if char_w > 0.0 { std.num.max(((w - 36.0) / char_w).to_u64(), 20) } else { 100 }
+    let rows = dockview.logs.wrap(s.lines, cols)
+    let list_h = std.num.max(h - 44.0, 1.0)
+    let total = rows.len().to_f32() * LOG_ROW + 12.0
+    let most = std.num.max(total - list_h, 0.0)
+    let up = std.num.min(s.log_up, most)
+    // The name changes when the first lines come, so that a new log appears at its end and does not run there.
+    let y = v.spring(if s.log_loaded { "log" } else { "wait" }, most - up, dockview.theme.SCROLL)
+    let pad = ui.Insets { left: 16.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true }
+    v.col("log", ui.Box { h: .Fixed(h), style: k.card, pad }) { mut v =>
+        v.row("caption", ui.Box { h: .Fixed(44.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.text("name", "Log", k.muted)
+            v.space()
+            if s.log_up > 0.0 { dockview.parts.button(mut v, "latest", "Jump to latest", .Plain, true, .Scroll { pane: .Log, to: 0.0 }) }
+        }
+        if !s.log_trouble.is_empty() { v.text("trouble", s.log_trouble, k.warn) }
+        else if !s.log_loaded { v.text("wait", "Reading the log", k.muted) }
+        else if rows.len() == 0 { v.text("none", "This container has written nothing yet.", k.muted) }
+        else {
+            dockview.parts.scroller(mut v, "lines", .Log, true, w - 36.0, list_h, total, up, y) { mut v =>
+                lines(rows, y, list_h, k, mut v)
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Page
+// ----------------------------------------------------------------------------
+
+/// Draws the page for a window of `w` by `h`. The caller moves, clips and fades it.
+pub fn draw(s: dockview.model.State, k: dockview.theme.Look, w: f32, h: f32, mut v: ui.View<dockview.model.Msg>) {
+    let row = dockview.model.picked_row(s)
+    let .Some(i) = row else { return }
+    let c = s.rows[i].clone()
+    let wide = w >= RAIL_FROM
+    let main_w = w - 2.0 * dockview.board.PAD - (if wide { RAIL_W + 12.0 } else { 0.0 })
+    v.row("page", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 12.0, pad: ui.Insets.xy(dockview.board.PAD, 0.0) }) { mut v =>
+        if wide { rail(s, h, k, mut v) }
+        // The next container of the project fades in over the last.
+        let turn = v.style(ui.Style { fade_enter: true, enter_dy: 10.0, transition: .Curve(ui.motion.SETTLE.enter) })
+        v.col(c.id, ui.Box { w: .Fixed(main_w), h: .Fill, gap: GAP, style: turn }) { mut v =>
+            head(s, c, !wide, k, mut v)
+            cards(s, c, main_w, k, mut v)
+            log(s, main_w, std.num.max(h - HEAD_H - CARDS_H - 2.0 * GAP - dockview.board.PAD, 80.0), k, mut v)
+        }
+    }
+}

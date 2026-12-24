@@ -1,0 +1,60 @@
+// [INPUT]: depends on ui.Rect
+// [OUTPUT]: provides Section, columns, tile_width, block, section_of, place, rank_in, lerp, between, and the home page sizes
+// [POS]: geometry of the home page as plain numbers. home.blood draws from it, and view.blood finds with it the tile a page grows from.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.board
+
+pub const PAD: f32 = 24.0
+pub const GAP: f32 = 8.0
+pub const TILE_H: f32 = 62.0
+pub const TILE_MIN_W: f32 = 224.0
+/// The heading of a project.
+pub const HEAD_H: f32 = 42.0
+/// The line that shows or hides the stopped containers of a project.
+pub const FOLD_H: f32 = 34.0
+pub const SECTION_GAP: f32 = 22.0
+
+/// Where one project lies in the scrolled content.
+@derive(Copy, Eq, Show)
+pub struct Section {
+    pub top: f32
+    /// Top of its stopped containers.
+    pub idle_top: f32
+    /// Height of the stopped containers as far as they are unfolded.
+    pub idle_h: f32
+    pub h: f32
+}
+
+/// How many tiles fit side by side.
+pub fn columns(width: f32) -> u64 { std.num.max(((width + GAP) / (TILE_MIN_W + GAP)).to_u64(), 1) }
+
+pub fn tile_width(width: f32, cols: u64) -> f32 { (width - (cols - 1).to_f32() * GAP) / cols.to_f32() }
+
+/// Height of `n` tiles in rows of `cols`, with the gap below each row.
+pub fn block(n: u64, cols: u64) -> f32 { ((n + cols - 1) / cols).to_f32() * (TILE_H + GAP) }
+
+/// A project with `live` and `idle` containers whose stopped ones are `unfolded` 0 to 1.
+pub fn section_of(live: u64, idle: u64, unfolded: f32, cols: u64, top: f32) -> Section {
+    let fold_top = top + HEAD_H + block(live, cols)
+    let idle_top = fold_top + (if idle > 0 { FOLD_H } else { 0.0 })
+    let idle_h = block(idle, cols) * unfolded
+    Section { top, idle_top, idle_h, h: idle_top + idle_h + SECTION_GAP - top }
+}
+
+/// Tile `n` of a block that starts at `top`.
+pub fn place(n: u64, cols: u64, tile_w: f32, top: f32) -> ui.Rect {
+    ui.Rect.new((n % cols).to_f32() * (tile_w + GAP), top + (n / cols).to_f32() * (TILE_H + GAP), tile_w, TILE_H)
+}
+
+pub fn lerp(a: f32, b: f32, p: f32) -> f32 { a + (b - a) * p }
+
+/// `a` on its way to `b`.
+pub fn between(a: ui.Rect, b: ui.Rect, p: f32) -> ui.Rect {
+    ui.Rect.new(lerp(a.x, b.x, p), lerp(a.y, b.y, p), lerp(a.w, b.w, p), lerp(a.h, b.h, p))
+}
+
+/// The place of `x` in `all`, or `.None`.
+pub fn rank_in(all: Vec<u64>, x: u64) -> Option<u64> {
+    for n in 0..all.len() { if all[n] == x { return .Some(n) } }
+    .None
+}

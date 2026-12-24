@@ -1,5 +1,5 @@
 // [INPUT]: depends on dockview.npipe.exchange; dockview.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
-// [OUTPUT]: provides service Engine (call), layers Engine.Pipe and Engine.Canned, Container, Port, Act, Error, pipe_of(), list(), act(), tail()
+// [OUTPUT]: provides service Engine (call), layers Engine.Pipe and Engine.Canned, Container, Port, Act, Error, Meter, pipe_of(), list(), act(), tail(), meter(), cores_between()
 // [POS]: Docker Engine API client of dockview. work.blood calls it from background tasks. It draws nothing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.docker
@@ -12,6 +12,7 @@ pub const PIPE: str = r"\\.\pipe\docker_engine"
 
 priv const LIST_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 33_554_432, ms: 10_000 }
 priv const LOG_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 8_388_608, ms: 10_000 }
+priv const METER_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 1_048_576, ms: 5_000 }
 /// A container may take its whole stop grace period before the engine answers.
 priv const ACT_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 1_048_576, ms: 120_000 }
 
@@ -229,6 +230,76 @@ pub fn list() -> Vec<Container> from {} needs { Engine } fails { Error } {
 }
 
 // ----------------------------------------------------------------------------
+// Resource use
+// ----------------------------------------------------------------------------
+
+/// Raw counters of one container. Two of them give the processors it used in between.
+@derive(Copy, Eq, Show)
+pub struct Meter {
+    /// Processor time of the container, and of the whole engine, in ns.
+    pub used: u64
+    pub engine: u64
+    /// Processors the engine has.
+    pub cpus: u64
+    /// Memory in use without the file cache the kernel can drop, as `docker stats` counts it.
+    pub memory: u64
+}
+
+@derive(Copy, std.Json)
+priv struct WireUsage { total_usage: u64 = 0 }
+
+@derive(Copy, std.Json)
+priv struct WireCpu {
+    cpu_usage: WireUsage
+    system_cpu_usage: u64 = 0
+    online_cpus: u64 = 0
+}
+
+/// cgroup v2 names the cache `inactive_file`, cgroup v1 `total_inactive_file`.
+@derive(Copy, std.Json)
+priv struct WireCache {
+    inactive_file: u64 = 0
+    total_inactive_file: u64 = 0
+}
+
+@derive(Copy, std.Json)
+priv struct WireMemory {
+    usage: u64 = 0
+    stats: Option<WireCache> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct WireStats {
+    cpu_stats: WireCpu
+    memory_stats: WireMemory
+}
+
+/// The counters of container `id` now.
+pub fn meter(id: str) -> Meter needs { Engine } fails { Error } {
+    let reply = reply_of(Engine.call("GET", "/containers/${id}/stats?stream=0&one-shot=1", METER_LIMIT)?)?
+    let body = reply.body.into_str_lossy()
+    let w = try { std.json.decode<WireStats>(body)? } catch {
+        std.json.Bad { field, expected, found, .. } => fail .Reply("container stats: field ${field ?? "?"} wants ${expected}, found ${found}")
+    }
+    let cache = match w.memory_stats.stats {
+        .Some(c) => std.num.max(c.inactive_file, c.total_inactive_file)
+        .None => 0
+    }
+    let usage = w.memory_stats.usage
+    Meter {
+        used: w.cpu_stats.cpu_usage.total_usage, engine: w.cpu_stats.system_cpu_usage, cpus: w.cpu_stats.online_cpus
+        memory: if usage > cache { usage - cache } else { usage }
+    }
+}
+
+/// Processors used between two readings of one container. A restarted container counts from 0 again and gives 0.
+pub fn cores_between(before: Meter, after: Meter) -> f32 {
+    if after.used <= before.used || after.engine <= before.engine { return 0.0 }
+    let part = (after.used - before.used).to_f64() / (after.engine - before.engine).to_f64()
+    (part * after.cpus.to_f64()).to_f32()
+}
+
+// ----------------------------------------------------------------------------
 // Actions and logs
 // ----------------------------------------------------------------------------
 
@@ -238,6 +309,11 @@ pub enum Act { Start, Stop, Restart }
 /// The path word of the API call.
 pub fn Act.word(a: Act) -> str {
     match a { .Start => "start", .Stop => "stop", .Restart => "restart" }
+}
+
+/// The word for a container while `a` runs.
+pub fn Act.doing(a: Act) -> str {
+    match a { .Start => "starting", .Stop => "stopping", .Restart => "restarting" }
 }
 
 /// Runs `a` on container `id` and returns when the engine is done. A container already in the wanted state succeeds.

@@ -1,0 +1,281 @@
+// [INPUT]: depends on dockview.model (State, groups, gauges); dockview.board; dockview.parts; dockview.theme; dockview.words
+// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, spot(state, plan)
+// [POS]: the home page: this PC on top, then the containers by project. view.blood lays the page of one container over it.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.home
+
+/// Room right of the scroll bar.
+priv const GUTTER: f32 = 8.0
+priv const PC_H: f32 = 122.0
+priv const PC_GRAPH_H: f32 = 44.0
+priv const TROUBLE_H: f32 = 52.0
+/// Full shares of the disk from which its bar warns.
+priv const DISK_WARN: f32 = 0.85
+priv const DISK_DANGER: f32 = 0.93
+
+// ----------------------------------------------------------------------------
+// Layout of this frame
+// ----------------------------------------------------------------------------
+
+pub struct Plan {
+    pub w: f32
+    pub cols: u64
+    pub tile_w: f32
+    pub list_top: f32
+    pub list_h: f32
+    pub total: f32
+    pub y: f32
+    /// One for each of `State.groups`.
+    pub sections: Vec<dockview.board.Section>
+}
+
+pub fn plan(s: dockview.model.State, w: f32, h: f32, mut v: ui.View<dockview.model.Msg>) -> Plan {
+    let inner = w - 2.0 * dockview.board.PAD
+    let cols = dockview.board.columns(inner)
+    let bar = v.spring("trouble", if s.trouble.is_empty() { 0.0 } else { TROUBLE_H }, dockview.theme.FOLD)
+    let list_top = dockview.board.PAD + PC_H + 14.0 + bar
+    let sections: Vec<dockview.board.Section> = []
+    let top: f32 = 0.0
+    for g in s.groups {
+        let unfolded = v.spring("fold ${g.name}", if s.unfolded.contains(g.name) { 1.0 } else { 0.0 }, dockview.theme.FOLD)
+        let one = dockview.board.section_of(g.live.len(), g.idle.len(), unfolded, cols, top)
+        top = top + one.h
+        sections.push(one)
+    }
+    let list_h = std.num.max(h - list_top, 1.0)
+    let y = dockview.parts.glide(mut v, "home_y", s.home_y, top, list_h)
+    Plan { w: inner, cols, tile_w: dockview.board.tile_width(inner, cols), list_top, list_h, total: top, y, sections }
+}
+
+/// Where the tile of the picked container is on screen, or `.None` when it is folded away or scrolled out.
+pub fn spot(s: dockview.model.State, p: Plan) -> Option<ui.Rect> {
+    let row = dockview.model.picked_row(s)
+    let .Some(i) = row else { return .None }
+    for gi in 0..s.groups.len() {
+        let sec = p.sections[gi]
+        let found: Option<ui.Rect> = if dockview.board.rank_in(s.groups[gi].live, i) is .Some(n) {
+            .Some(dockview.board.place(n, p.cols, p.tile_w, sec.top + dockview.board.HEAD_H))
+        } else if dockview.board.rank_in(s.groups[gi].idle, i) is .Some(n) && sec.idle_h > 1.0 {
+            .Some(dockview.board.place(n, p.cols, p.tile_w, sec.idle_top))
+        } else { .None }
+        if found is .Some(r) {
+            let top = r.y - p.y
+            if top + r.h < 0.0 || top > p.list_h { return .None }
+            return .Some(ui.Rect.new(dockview.board.PAD + r.x, p.list_top + top, r.w, r.h))
+        }
+    }
+    .None
+}
+
+// ----------------------------------------------------------------------------
+// This PC
+// ----------------------------------------------------------------------------
+
+priv fn peeked(s: dockview.model.State, id: dockview.model.Graph, series: dockview.model.Series) -> Option<(f32, u64)> {
+    if s.look is .Some(p) && p.graph == id && p.back < series.values.len() {
+        return .Some((series.values[series.values.len() - 1 - p.back], p.back))
+    }
+    .None
+}
+
+/// The head of a figure card: what it is on the left, and what goes with it on the right.
+priv fn caption(name: str, note: str, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    v.row("caption", ui.Box { align: .Center }) { mut v =>
+        v.text("name", name, k.muted)
+        v.space()
+        v.text("note", note, k.small)
+    }
+}
+
+priv fn pc_cards(s: dockview.model.State, w: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let card_w = (w - 2.0 * dockview.board.GAP) / 3.0
+    let box = ui.Box { w: .Fixed(card_w), h: .Fixed(PC_H), gap: 2.0, style: k.card, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 0.0, specified: true } }
+    let graph_w = card_w - 32.0
+    let ready = s.pc_cpu.count > 0
+    v.row("pc", ui.Box { gap: dockview.board.GAP }) { mut v =>
+        v.col("cpu", box) { mut v =>
+            let at = peeked(s, .PcCpu, s.pc_cpu)
+            let (now, note) = match at {
+                .Some((x, back)) => (x, dockview.words.ago(back * dockview.model.SAMPLE_S))
+                .None => (s.pc_cpu.last(), "${s.pc.cores} threads")
+            }
+            caption("CPU", note, k, mut v)
+            v.text("figure", if ready { dockview.words.percent(now) } else { "" }, k.figure)
+            v.space()
+            dockview.parts.graph(mut v, "graph", .PcCpu, s.pc_cpu, 1.0, graph_w, PC_GRAPH_H, dockview.theme.cpu(), s.look)
+        }
+        v.col("memory", box) { mut v =>
+            let at = peeked(s, .PcMemory, s.pc_memory)
+            let (now, note) = match at {
+                .Some((x, back)) => (x, dockview.words.ago(back * dockview.model.SAMPLE_S))
+                .None => (s.pc_memory.last(), "of ${dockview.words.size(s.pc.memory_total)}")
+            }
+            caption("Memory", if ready { note } else { "" }, k, mut v)
+            v.text("figure", if ready { dockview.words.size(now.to_u64()) } else { "" }, k.figure)
+            v.space()
+            dockview.parts.graph(mut v, "graph", .PcMemory, s.pc_memory, std.num.max(s.pc.memory_total.to_f32(), 1.0), graph_w, PC_GRAPH_H, dockview.theme.memory(), s.look)
+        }
+        v.col("disk", box) { mut v =>
+            let used = if s.pc.disk_total == 0 { 0.0 } else { 1.0 - s.pc.disk_free.to_f32() / s.pc.disk_total.to_f32() }
+            let (ink, word, style) = if used >= DISK_DANGER { (dockview.theme.danger(), "Almost full", k.bad) }
+                else if used >= DISK_WARN { (dockview.theme.warning(), "Filling up", k.warn) }
+                else { (dockview.theme.cpu(), "", k.small) }
+            caption("Disk", if ready { "of ${dockview.words.size(s.pc.disk_total)}" } else { "" }, k, mut v)
+            v.text("figure", if ready { "${dockview.words.size(s.pc.disk_free)} free" } else { "" }, k.figure)
+            v.space()
+            v.row("state", ui.Box { align: .Center }) { mut v =>
+                v.text("used", if ready { "${dockview.words.percent(used)} used" } else { "" }, k.small)
+                v.space()
+                v.text("word", word, style)
+            }
+            v.spacer("s1", .Fill, .Fixed(6.0))
+            dockview.parts.meter(mut v, "meter", used, graph_w, ink)
+            v.spacer("s2", .Fill, .Fixed(14.0))
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Projects
+// ----------------------------------------------------------------------------
+
+/// The state word a tile shows, or "" when the container simply runs. True marks a fault.
+priv fn remark(s: dockview.model.State, c: dockview.docker.Container) -> (str, bool) {
+    if dockview.model.busy_with(s, c.id) is .Some(act) { return (act.doing(), false) }
+    if c.state != "running" { return (c.state.clone(), c.state == "dead" || c.state == "restarting") }
+    if c.status.contains("(unhealthy)") { return ("unhealthy", true) }
+    if c.status.contains("(health: starting)") { return ("starting", false) }
+    ("", false)
+}
+
+/// The inside of a tile. The page that grows out of a tile starts with the same face.
+pub fn tile_face(s: dockview.model.State, c: dockview.docker.Container, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let (word, fault) = remark(s, c)
+    v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text("name", dockview.words.short_name(c.name, c.project), k.strong)
+        v.space()
+        if !word.is_empty() && dockview.model.is_up(c) { v.text("word", word, if fault { k.bad } else { k.warn }) }
+    }
+    v.row("figures", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+        if !dockview.model.is_up(c) {
+            v.text("status", if word == "exited" { c.status.clone() } else { word }, k.muted)
+        } else if dockview.model.gauge_of(s, c.id) is .Some(g) && s.gauges[g].memory.count > 0 {
+            let cores = std.num.max(s.pc.cores, 1).to_f32()
+            v.text("cpu", if s.gauges[g].cores.count > 0 { "${dockview.words.percent(s.gauges[g].cores.last() / cores)} CPU" } else { "– CPU" }, k.muted)
+            v.text("memory", dockview.words.size(s.gauges[g].memory.last().to_u64()), k.muted)
+        }
+        v.space()
+        v.text("port", dockview.words.first_port(c), k.small)
+    }
+}
+
+pub const TILE_PAD: ui.Insets = ui.Insets { left: 14.0, top: 11.0, right: 14.0, bottom: 10.0, specified: true }
+
+priv fn tiles(s: dockview.model.State, p: Plan, which: Vec<u64>, top: f32, dim: f32, hide: bool, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let rows = (which.len() + p.cols - 1) / p.cols
+    for r in 0..rows {
+        let y = top + r.to_f32() * (dockview.board.TILE_H + dockview.board.GAP) - p.y
+        // Rows out of sight only keep their place.
+        let seen = y + dockview.board.TILE_H > -80.0 && y < p.list_h + 80.0
+        v.row_ix(r, ui.Box { h: .Fixed(dockview.board.TILE_H + dockview.board.GAP), gap: dockview.board.GAP }) { mut v =>
+            if seen {
+                for n in r * p.cols..std.num.min((r + 1) * p.cols, which.len()) {
+                    let c = s.rows[which[n]].clone()
+                    let gone = hide && c.id == s.picked
+                    let style = v.style(ui.Style {
+                        bg: .Some(dockview.theme.surface()), hover_bg: .Some(dockview.theme.raised()), pressed_bg: .Some(dockview.theme.pressed())
+                        radius: 10.0, animate: true, clip_children: true, opacity: if gone { 0.0 } else { dim }, transition: if gone { .Snap } else { .Inherit }
+                    })
+                    v.col(c.id, ui.Box { w: .Fixed(p.tile_w), h: .Fixed(dockview.board.TILE_H), gap: 5.0, style, pad: TILE_PAD }) { mut v =>
+                        tile_face(s, c, k, mut v)
+                    }
+                    v.on_click(.Open(dockview.model.key_of(c.id)))
+                }
+            }
+        }
+    }
+}
+
+/// Processors and memory of the running containers of `g` together, or `.None` before the first figures.
+priv fn sum_of(s: dockview.model.State, g: dockview.model.Group) -> Option<(f32, f32)> {
+    let known = false
+    let cores: f32 = 0.0
+    let memory: f32 = 0.0
+    for i in g.live {
+        if dockview.model.gauge_of(s, s.rows[i].id) is .Some(n) {
+            if s.gauges[n].cores.count > 0 { known = true }
+            cores = cores + s.gauges[n].cores.last()
+            memory = memory + s.gauges[n].memory.last()
+        }
+    }
+    if known { .Some((cores / std.num.max(s.pc.cores, 1).to_f32(), memory)) } else { .None }
+}
+
+priv fn project(s: dockview.model.State, p: Plan, gi: u64, hide: bool, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let sec = p.sections[gi]
+    let live = s.groups[gi].live.len()
+    let idle = s.groups[gi].idle.len()
+    let open = s.unfolded.contains(s.groups[gi].name)
+    v.col(s.groups[gi].name, ui.Box { h: .Fixed(sec.h) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(dockview.board.HEAD_H), align: .Center, gap: 10.0 }) { mut v =>
+            v.text("name", s.groups[gi].name, k.head)
+            v.text("live", if live == 0 { "not running" } else { "${live} running" }, k.muted)
+            v.space()
+            if sum_of(s, s.groups[gi]) is .Some((cpu, memory)) {
+                v.text("sum", "${dockview.words.percent(cpu)} CPU   ${dockview.words.size(memory.to_u64())}", k.muted)
+            }
+        }
+        v.col("live_tiles", ui.Box { h: .Fixed(dockview.board.block(live, p.cols)) }) { mut v =>
+            tiles(s, p, s.groups[gi].live, sec.top + dockview.board.HEAD_H, 1.0, hide, k, mut v)
+        }
+        if idle > 0 {
+            let link = v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(dockview.theme.muted()), hover_color: .Some(dockview.theme.text())
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(dockview.theme.surface()), radius: 6.0, pad: ui.Insets.xy(14.0, 5.0), animate: true
+            })
+            v.row("fold", ui.Box { h: .Fixed(dockview.board.FOLD_H) }) { mut v =>
+                v.button_box("toggle", if open { "Hide ${idle} stopped" } else { "Show ${idle} stopped" }, .Hug, .Fixed(26.0), link, .Fold(dockview.model.key_of(s.groups[gi].name)))
+            }
+            if sec.idle_h > 0.5 {
+                let clip = v.style(ui.Style { clip_children: true })
+                v.col("idle_tiles", ui.Box { h: .Fixed(sec.idle_h), style: clip }) { mut v =>
+                    tiles(s, p, s.groups[gi].idle, sec.idle_top, 0.75, hide, k, mut v)
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Page
+// ----------------------------------------------------------------------------
+
+/// `hide` leaves out the picked tile while its page grows from it.
+pub fn draw(s: dockview.model.State, p: Plan, hide: bool, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    let page = ui.Insets { left: dockview.board.PAD, top: dockview.board.PAD, right: GUTTER, bottom: 0.0, specified: true }
+    v.col("home", ui.Box { h: .Fill, pad: page }) { mut v =>
+        pc_cards(s, p.w, k, mut v)
+        let bar = p.list_top - dockview.board.PAD - PC_H
+        let clip = v.style(ui.Style { clip_children: true })
+        v.col("between", ui.Box { h: .Fixed(bar), justify: .Center, style: clip }) { mut v =>
+            if s.loaded && !s.trouble.is_empty() { v.text("trouble", "${s.trouble}. This list may be out of date.", k.warn) }
+        }
+        if s.loaded && s.rows.len() > 0 {
+            dockview.parts.scroller(mut v, "projects", .Home, false, p.w, p.list_h, p.total, s.home_y, p.y) { mut v =>
+                for gi in 0..s.groups.len() { project(s, p, gi, hide, k, mut v) }
+            }
+        } else {
+            v.col("empty", ui.Box { h: .Fixed(p.list_h), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                if s.loaded {
+                    v.text("title", "No containers yet", k.head)
+                    v.text("hint", "Containers appear here as soon as you create them.", k.muted)
+                } else if s.trouble.is_empty() {
+                    v.text("title", "Connecting to the Docker engine", k.muted)
+                } else {
+                    v.text("title", s.trouble, k.head)
+                    v.text("hint", "The list comes back by itself when the engine answers.", k.muted)
+                }
+            }
+        }
+    }
+}

@@ -1,24 +1,56 @@
-// [INPUT]: depends on dockview.docker (Container, Act); dockview.logs.Line
-// [OUTPUT]: provides State, Msg, News, Job, update(state, msg), apply(state, news), can(state, act), picked_row(state)
+// [INPUT]: depends on dockview.docker (Container, Act); dockview.host.Reading; dockview.logs.Line
+// [OUTPUT]: provides HISTORY, SAMPLE_S, State, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), groups(rows), can(state, act), picked_row(state), gauge_of(state, id)
 // [POS]: view state of dockview and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.model
+
+/// Samples a graph keeps. One more than it shows, so that the oldest slides out of view.
+pub const HISTORY: u64 = 61
+/// Seconds between two samples, of this PC and of each container.
+pub const SAMPLE_S: u64 = 2
 
 // ----------------------------------------------------------------------------
 // Types
 // ----------------------------------------------------------------------------
 
+/// The parts of the window that scroll.
+@derive(Copy, Eq)
+pub enum Pane { Home, Rail, Log }
+
+@derive(Copy, Eq)
+pub enum Graph { PcCpu, PcMemory, BoxCpu, BoxMemory }
+
+/// The sample under the pointer, counted back from the newest.
+@derive(Copy, Eq)
+pub struct Peek {
+    pub graph: Graph
+    pub back: u64
+}
+
 /// What the user did.
 @derive(Copy, Eq)
 pub enum Msg {
-    Refresh
-    /// Opens or closes the container whose `key_of` this is.
-    Pick(u64)
+    /// Opens the page of the container whose `key_of` this is.
+    Open(u64)
+    /// Goes back to all containers.
     Close
+    /// Starts the open container. Stop and restart ask first.
     Do(dockview.docker.Act)
-    /// Shows the log this many points above its end.
-    Scroll(u64)
+    Confirm
+    Cancel
+    /// Shows or hides the stopped containers of the project whose `key_of` this is.
+    Fold(u64)
+    /// Points from the top of the pane, and for the log from its end.
+    Scroll { pane: Pane, to: f32 }
+    Look(Option<Peek>)
     Dismiss
+}
+
+/// Resource use of one container. `cores` is `.None` until two readings exist.
+pub struct Usage {
+    pub id: str
+    pub cores: Option<f32>
+    pub memory: u64
 }
 
 /// What a background task found out.
@@ -29,6 +61,9 @@ pub enum News {
     LogFailed { id: str, why: str }
     /// `why` is "" when the action worked.
     Acted { id: str, name: str, act: dockview.docker.Act, why: str }
+    Measured(Vec<Usage>)
+    /// This PC now, and the processor share since the reading before.
+    Sampled { cpu: f32, pc: dockview.host.Reading }
 }
 
 /// What a background task has to do.
@@ -37,6 +72,8 @@ pub enum Job {
     /// Reads the log of this container until the next Watch. "" reads none.
     Watch(str)
     Act { id: str, name: str, act: dockview.docker.Act }
+    /// Measures these containers until the next Measure.
+    Measure(Vec<str>)
 }
 
 pub struct Busy {
@@ -44,23 +81,72 @@ pub struct Busy {
     pub act: dockview.docker.Act
 }
 
+/// The newest `HISTORY` values, oldest first, and how many ever came.
+pub struct Series {
+    pub values: Vec<f32> = []
+    pub count: u64 = 0
+}
+
+pub fn Series.add(mut s: Series, x: f32) {
+    if s.values.len() >= HISTORY { let _ = s.values.remove(0) ?? 0.0 }
+    s.values.push(x)
+    s.count += 1
+}
+
+pub fn Series.last(s: Series) -> f32 { if s.values.len() == 0 { 0.0 } else { s.values[s.values.len() - 1] } }
+
+pub struct Gauge {
+    pub id: str
+    /// Processors in use.
+    pub cores: Series
+    /// Bytes in use.
+    pub memory: Series
+}
+
+/// One Compose project. The numbers are places in `State.rows`.
+pub struct Group {
+    pub name: str
+    pub live: Vec<u64>
+    pub idle: Vec<u64>
+}
+
 pub struct State {
     pub rows: Vec<dockview.docker.Container> = []
+    pub groups: Vec<Group> = []
     /// The engine answered at least once since it was last offline.
     pub loaded: bool = false
     /// Why the newest list read failed, or "".
     pub trouble: str = ""
-    /// The id and name of the open container, or "".
+
+    /// True while the page of the picked container is up. The page still shows it on its way out.
+    pub open: bool = false
     pub picked: str = ""
     pub picked_name: str = ""
     pub lines: Vec<dockview.logs.Line> = []
     pub log_loaded: bool = false
     pub log_trouble: str = ""
-    /// Points between the log's end and the pane's lower edge. 0 follows new lines.
-    pub log_up: u64 = 0
+
+    /// True while the question about `ask` is up.
+    pub asking: bool = false
+    pub ask: dockview.docker.Act = .Stop
     pub busy: Vec<Busy> = []
-    /// The result of the newest failed action or a lost container, or "".
+    /// The result of the newest failed action or a lost container, or "". It stays readable while it leaves.
     pub notice: str = ""
+    pub noticed: bool = false
+
+    pub gauges: Vec<Gauge> = []
+    pub pc: dockview.host.Reading = dockview.host.Reading {}
+    pub pc_cpu: Series = Series {}
+    pub pc_memory: Series = Series {}
+
+    /// Projects that show their stopped containers.
+    pub unfolded: Vec<str> = []
+    pub home_y: f32 = 0.0
+    pub rail_y: f32 = 0.0
+    /// Points between the log's end and the pane's lower edge. 0 follows new lines.
+    pub log_up: f32 = 0.0
+    pub look: Option<Peek> = .None
+
     /// Work the caller takes out and hands to the background.
     pub jobs: Vec<Job> = []
 }
@@ -69,8 +155,12 @@ pub struct State {
 // Queries
 // ----------------------------------------------------------------------------
 
-/// A copyable stand-in for a container id, so that a click names its container and not a row number.
+/// A copyable stand-in for a container id or project, so that a click names its target and not a row number.
 pub fn key_of(id: str) -> u64 { std.hash.fnv1a(id) }
+
+pub fn is_up(c: dockview.docker.Container) -> bool {
+    c.state == "running" || c.state == "restarting" || c.state == "paused"
+}
 
 pub fn busy_with(s: State, id: str) -> Option<dockview.docker.Act> {
     for b in s.busy { if b.id == id { return .Some(b.act) } }
@@ -83,17 +173,40 @@ pub fn picked_row(s: State) -> Option<u64> {
     .None
 }
 
+pub fn gauge_of(s: State, id: str) -> Option<u64> {
+    for i in 0..s.gauges.len() { if s.gauges[i].id == id { return .Some(i) } }
+    .None
+}
+
 /// True when `act` makes sense for the open container now.
 pub fn can(s: State, act: dockview.docker.Act) -> bool {
+    if !s.open { return false }
     let .Some(i) = picked_row(s) else { return false }
     if !s.trouble.is_empty() || busy_with(s, s.picked).is_some() { return false }
-    let state = s.rows[i].state.clone()
-    let up = state == "running" || state == "restarting" || state == "paused"
+    let up = is_up(s.rows[i])
     match act {
-        .Start => !up && state != "removing"
+        .Start => !up && s.rows[i].state != "removing"
         .Stop => up
         .Restart => up
     }
+}
+
+/// `rows` by project. Projects with a running container come first, and "standalone" ends its half.
+pub fn groups(rows: Vec<dockview.docker.Container>) -> Vec<Group> {
+    let all: Vec<Group> = []
+    for i in 0..rows.len() {
+        if i == 0 || rows[i].project != rows[i - 1].project {
+            all.push(Group { name: rows[i].project.clone(), live: [], idle: [] })
+        }
+        let at = all.len() - 1
+        if is_up(rows[i]) { all[at].live.push(i) } else { all[at].idle.push(i) }
+    }
+    all.sort_by { a, b => rank(a).cmp(rank(b)) }
+    all
+}
+
+priv fn rank(g: Group) -> u64 {
+    (if g.live.len() == 0 { 2u64 } else { 0u64 }) + (if g.name == "standalone" { 1u64 } else { 0u64 })
 }
 
 // ----------------------------------------------------------------------------
@@ -101,43 +214,87 @@ pub fn can(s: State, act: dockview.docker.Act) -> bool {
 // ----------------------------------------------------------------------------
 
 priv fn open(mut s: State, id: str, name: str) {
+    s.open = true
+    s.asking = false
+    s.look = .None
+    s.log_up = 0.0
+    s.jobs.push(.Watch(id.clone()))
+    // Coming back to the same container keeps its log on screen until the next read.
+    if id == s.picked { return }
     s.picked = id.clone()
     s.picked_name = name.clone()
     s.lines = []
     s.log_loaded = false
     s.log_trouble = ""
-    s.log_up = 0
-    s.jobs.push(.Watch(id.clone()))
+}
+
+priv fn close(mut s: State) {
+    s.open = false
+    s.asking = false
+    s.look = .None
+    s.rail_y = 0.0
+    s.jobs.push(.Watch(""))
+}
+
+priv fn tell(mut s: State, move text: str) {
+    s.notice = move text
+    s.noticed = true
+}
+
+priv fn perform(mut s: State, act: dockview.docker.Act) {
+    let id = s.picked.clone()
+    s.noticed = false
+    s.busy.push(Busy { id: id.clone(), act })
+    s.jobs.push(.Act { id, name: s.picked_name.clone(), act })
 }
 
 pub fn update(mut s: State, msg: Msg) {
     match msg {
-        .Refresh => s.jobs.push(.Poll)
-        .Close => open(mut s, "", "")
-        .Dismiss => s.notice = ""
-        .Scroll(up) => s.log_up = up
-        .Pick(key) => {
+        .Close => { if s.open { close(mut s) } }
+        .Dismiss => s.noticed = false
+        .Look(p) => s.look = p
+        .Cancel => s.asking = false
+        .Scroll { pane, to } => {
+            match pane {
+                .Home => s.home_y = to
+                .Rail => s.rail_y = to
+                .Log => s.log_up = to
+            }
+        }
+        .Open(key) => {
             for i in 0..s.rows.len() {
                 if key_of(s.rows[i].id) != key { continue }
                 let id = s.rows[i].id.clone()
                 let name = s.rows[i].name.clone()
-                if id == s.picked { open(mut s, "", "") } else { open(mut s, id, name) }
+                if !s.open || id != s.picked { open(mut s, id, name) }
+                return
+            }
+        }
+        .Fold(key) => {
+            for g in s.groups {
+                if key_of(g.name) != key { continue }
+                let name = g.name.clone()
+                if s.unfolded.contains(name) { s.unfolded.retain { x => x != name } } else { s.unfolded.push(name) }
                 return
             }
         }
         .Do(act) => {
             if !can(s, act) { return }
-            let id = s.picked.clone()
-            s.notice = ""
-            s.busy.push(Busy { id: id.clone(), act })
-            s.jobs.push(.Act { id, name: s.picked_name.clone(), act })
+            if act == .Start { perform(mut s, act); return }
+            s.ask = act
+            s.asking = true
+        }
+        .Confirm => {
+            if !s.asking { return }
+            s.asking = false
+            if can(s, s.ask) { perform(mut s, s.ask) }
         }
     }
 }
 
 /// Keeps the open container open across a new list. A recreated container has a new id and the same name.
 priv fn follow(mut s: State) {
-    if s.picked.is_empty() || picked_row(s).is_some() { return }
+    if !s.open || picked_row(s).is_some() { return }
     for i in 0..s.rows.len() {
         if s.rows[i].name == s.picked_name {
             let id = s.rows[i].id.clone()
@@ -146,8 +303,30 @@ priv fn follow(mut s: State) {
             return
         }
     }
-    s.notice = "${s.picked_name} was removed"
-    open(mut s, "", "")
+    let gone = "${s.picked_name} was removed"
+    tell(mut s, gone)
+    close(mut s)
+}
+
+/// Asks for new measurements when the running containers changed, and forgets those of the others.
+priv fn remeasure(mut s: State) {
+    let ids: Vec<str> = []
+    let kept: Vec<Gauge> = []
+    let changed = false
+    for i in 0..s.rows.len() {
+        if !is_up(s.rows[i]) { continue }
+        ids.push(s.rows[i].id.clone())
+        match gauge_of(s, s.rows[i].id) {
+            .Some(g) => kept.push(s.gauges[g].clone())
+            .None => {
+                kept.push(Gauge { id: s.rows[i].id.clone(), cores: Series {}, memory: Series {} })
+                changed = true
+            }
+        }
+    }
+    if !changed && kept.len() == s.gauges.len() { return }
+    s.gauges = kept
+    s.jobs.push(.Measure(ids))
 }
 
 /// Takes in `news`. Returns false when nothing on screen changes.
@@ -155,25 +334,32 @@ pub fn apply(mut s: State, move news: News) -> bool {
     match move news {
         .Listed(rows) => {
             if s.loaded && s.trouble.is_empty() && s.rows == rows { return false }
+            s.groups = groups(rows)
             s.rows = move rows
             s.loaded = true
             s.trouble = ""
             follow(mut s)
+            // The question goes away when its answer no longer makes sense.
+            if s.asking && !can(s, s.ask) { s.asking = false }
+            remeasure(mut s)
             true
         }
         .ListFailed { why, offline } => {
             if s.trouble == why { return false }
             s.trouble = move why
+            s.asking = false
             if offline {
                 s.rows = []
+                s.groups = []
                 s.loaded = false
-                if !s.picked.is_empty() { open(mut s, "", "") }
+                if s.open { close(mut s) }
+                remeasure(mut s)
             }
             true
         }
         .Logged { id, lines } => {
             // Rows the user scrolled up to stay still, so the log takes in new lines only while it follows.
-            if id != s.picked || (s.log_loaded && s.log_up > 0) { return false }
+            if id != s.picked || (s.log_loaded && s.log_up > 0.0) { return false }
             if s.log_loaded && s.log_trouble.is_empty() && s.lines == lines { return false }
             s.lines = move lines
             s.log_loaded = true
@@ -186,11 +372,24 @@ pub fn apply(mut s: State, move news: News) -> bool {
             true
         }
         .Acted { id, name, act, why } => {
-            let left: Vec<Busy> = []
-            for b in s.busy { if b.id != id { left.push(Busy { id: b.id.clone(), act: b.act }) } }
-            s.busy = left
-            if !why.is_empty() { s.notice = "Could not ${act.word()} ${name}: ${why}" }
+            s.busy.retain { b => b.id != id }
+            if !why.is_empty() { tell(mut s, "Could not ${act.word()} ${name}: ${why}") }
             s.jobs.push(.Poll)
+            true
+        }
+        .Measured(all) => {
+            for u in all {
+                if gauge_of(s, u.id) is .Some(g) {
+                    s.gauges[g].memory.add(u.memory.to_f32())
+                    if u.cores is .Some(c) { s.gauges[g].cores.add(c) }
+                }
+            }
+            all.len() > 0
+        }
+        .Sampled { cpu, pc } => {
+            s.pc = pc
+            s.pc_cpu.add(cpu)
+            s.pc_memory.add(pc.memory_used.to_f32())
             true
         }
     }

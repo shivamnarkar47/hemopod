@@ -82,3 +82,26 @@ test "DOCKER_HOST selects a named pipe and nothing else" {
     let refused = try { dockview.docker.pipe_of(.Some("tcp://1.2.3.4:2375"))? } catch { e => e.words() }
     assert refused.contains("reads only npipe")
 }
+
+test "a measurement leaves out the file cache the kernel can drop" {
+    let body = r#"{"cpu_stats":{"cpu_usage":{"total_usage":500},"system_cpu_usage":9000,"online_cpus":14},"memory_stats":{"usage":1000,"stats":{"inactive_file":300,"anon":5}},"networks":{}}"#
+    provide { dockview.docker.Engine.Canned("${OK}${body}") } {
+        let m = dockview.docker.meter("a")?
+        assert m.used == 500 && m.engine == 9000 && m.cpus == 14 && m.memory == 700
+    }
+}
+
+test "a container that stopped before its turn measures as nothing" {
+    provide { dockview.docker.Engine.Canned("${OK}{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":0}},\"memory_stats\":{}}") } {
+        let m = dockview.docker.meter("a")?
+        assert m.used == 0 && m.memory == 0
+    }
+}
+
+test "processor use is a share of all processors of the engine" {
+    let a = dockview.docker.Meter { used: 100, engine: 1000, cpus: 14, memory: 0 }
+    let b = dockview.docker.Meter { used: 200, engine: 2400, cpus: 14, memory: 0 }
+    assert (dockview.docker.cores_between(a, b) - 1.0).abs() < 0.001
+    // Restarted, or read twice in the same instant.
+    assert dockview.docker.cores_between(b, a) == 0.0 && dockview.docker.cores_between(a, a) == 0.0
+}

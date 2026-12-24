@@ -62,6 +62,13 @@ const cases = {
     assert.equal(lines[0], 'out\tline 2 of shop-web');
     assert.deepEqual(lines.slice(-2), ['out\tin between', 'err\ta warning on stderr']);
   },
+  async 'measurements advance between two reads'(e) {
+    const read = async () => (await probe(e.host, 'stats', web)).out.trim().split('\t').map(Number);
+    const a = await read(), b = await read();
+    assert.equal(a.length, 4);
+    assert.ok(b[0] > a[0] && b[1] > a[1], `${a} then ${b}`);
+    assert.ok(a[2] === 8 && a[3] > 50 * 1048576);
+  },
   async 'a terminal log loses its escape codes'(e) {
     e.state.mode = 'tty';
     assert.equal((await probe(e.host, 'logs', web)).out, 'out\tgreen\nout\tplain\n');

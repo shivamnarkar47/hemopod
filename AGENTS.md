@@ -4,23 +4,33 @@ stack: Blood 0.0.22 + ui + ui.app (D3D12, DirectWrite) + Docker Engine API over 
 data flow:
   window thread: main.blood -> model.update / model.apply -> view.draw
   background tasks: work.blood -> docker.blood -> npipe.blood -> \\.\pipe\docker_engine
-  between them: channels only. Jobs go out (poke, watch, deeds), News comes back.
+  this PC: work.pc_loop -> host.blood -> kernel32
+  between them: channels only. Jobs go out (poke, watch, deeds, targets), News comes back.
 
 directory:
   fake/: stand-in Docker engine and the end-to-end checks that use it
 
 members:
   main.blood: window entry `dockview.main`; forks the background tasks, moves News into the state every 100 ms, ends the tasks on close
-  model.blood: view state and every rule that changes it; pure, no I/O
-  view.blood: all drawing; container list, open container pane, wrapped log with its own scroll position
-  work.blood: background loops; list every 2 s, open log every 1 s, three action runners
-  docker.blood: Engine API client; service Engine with a live Pipe layer and a Canned test layer, list, act, tail, error wording
+  model.blood: view state and every rule that changes it; projects, open page, question before a stop, graph samples; pure, no I/O
+  view.blood: puts the window together; grows the page of a container from its tile, draws the question and the notice
+  home.blood: home page; CPU, memory and disk of this PC, then the containers by project
+  detail.blood: page of one container; its project, actions, CPU and memory graphs, wrapped log
+  parts.blood: spring scroller, graph, meter and button that the pages share
+  board.blood: geometry of the home page as plain numbers; also gives view.blood the tile a page grows from
+  theme.blood: colours, springs and text styles
+  words.blood: percentages, sizes, short container names and ports as text
+  work.blood: background loops; list every 2 s, open log every 1 s, measurements every 2 s, three action runners
+  host.blood: kernel32 readings of this PC; processors, memory, system drive
+  docker.blood: Engine API client; service Engine with a live Pipe layer and a Canned test layer, list, act, tail, meter, error wording
   logs.blood: log frame splitting, escape code removal, wrapping
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation
-  probe.blood: console entry `dockview.probe.main`; list, logs ID, start|stop|restart ID
-  docker_tests.blood: reply, ordering, error and DOCKER_HOST tests on canned replies
+  probe.blood: console entry `dockview.probe.main`; list, logs ID, stats ID, start|stop|restart ID
+  board_tests.blood: column, section height and tile place tests
+  docker_tests.blood: reply, ordering, measurement, error and DOCKER_HOST tests on canned replies
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
-  model_tests.blood: selection, action, log following and engine failure tests
+  model_tests.blood: selection, question, action, project, measurement, log following and engine failure tests
+  words_tests.blood: figure and name wording tests
 
 config:
   package.blood: package manifest, FFI symbol grants for kernel32 and ui

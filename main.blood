@@ -1,4 +1,4 @@
-// [INPUT]: depends on dockview.model (State, update, apply); dockview.view.draw; dockview.work (hand_out and the loops); dockview.docker.Engine.Pipe; dockview.npipe.Kernel; ui.app.Runner; std.tasks.PoolTasks
+// [INPUT]: depends on dockview.model (State, update, apply); dockview.view.draw; dockview.work (hand_out and the loops); dockview.docker.Engine.Pipe; dockview.npipe.Kernel; dockview.host.Kernel; ui.app.Runner; std.tasks.PoolTasks
 // [OUTPUT]: provides main (the window)
 // [POS]: entry of dockview. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -15,17 +15,22 @@ fn window(
     poke: std.sync.Channel<u8>,
     watch: std.sync.Channel<str>,
     deeds: std.sync.Channel<dockview.work.Deed>,
+    targets: std.sync.Channel<Vec<str>>,
 ) -> u8 needs { ui.WindowHost } {
     let s = dockview.model.State {}
     let r = ui.app.Runner.open<ui.app.Main, dockview.model.Msg>()
     defer r.close()
     r.set_idle_wait_ms(LOOK_MS)
-    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 960.0, h: 720.0 }, min: .Some(ui.app.Size { w: 640.0, h: 420.0 }) } }
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1120.0, h: 780.0 }, min: .Some(ui.app.Size { w: 720.0, h: 520.0 }) } }
     let phase = STARTING
     while r.next(mut s,
         { _s, mut sh => sh.window_with(ui.app.MAIN, "dockview", spec) },
         { _w, s, mut v => dockview.view.draw(s, mut v) },
-        { mut s, move msg, mut _c => dockview.model.update(mut s, msg) }) {
+        { mut s, move msg, mut c =>
+            let asked = s.asking
+            dockview.model.update(mut s, msg)
+            if s.asking && !asked { c.focus(dockview.view.cancel_id()) }
+        }) {
         if phase == STARTING {
             if !r.is_open(ui.app.MAIN) { return 2 }
             phase = RUNNING
@@ -33,7 +38,7 @@ fn window(
         let changed = false
         while move news.try_recv() is .Ok(found) { if dockview.model.apply(mut s, move found) { changed = true } }
         if changed { r.invalidate(ui.app.MAIN) }
-        for job in move std.mem.take(mut s.jobs) { dockview.work.hand_out(poke, watch, deeds, move job) }
+        for job in move std.mem.take(mut s.jobs) { dockview.work.hand_out(poke, watch, deeds, targets, move job) }
     }
     0
 }
@@ -42,11 +47,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let pipe = try { dockview.docker.pipe_of(std.sys.Env.var("DOCKER_HOST"))? } catch {
         e => { std.sys.Stdio.eprintln("dockview: ${e.words()}"); return 1 }
     }
-    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, dockview.npipe.Kernel, dockview.docker.Engine.Pipe(move pipe) } {
+    let drive = "${std.sys.Env.var("SystemDrive") ?? "C:"}\\"
+    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, dockview.npipe.Kernel, dockview.host.Kernel, dockview.docker.Engine.Pipe(move pipe) } {
         let news = std.sync.Channel.new<dockview.model.News>(64)
         let poke = std.sync.Channel.new<u8>(1)
         let watch = std.sync.Channel.unbounded<str>()
         let deeds = std.sync.Channel.unbounded<dockview.work.Deed>()
+        let targets = std.sync.Channel.unbounded<Vec<str>>()
         let code = scope {
             let polls = fork { dockview.work.poll_loop(news, poke) }
             let logs = fork { dockview.work.log_loop(news, watch) }
@@ -54,11 +61,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let act1 = fork { dockview.work.act_loop(news, deeds) }
             let act2 = fork { dockview.work.act_loop(news, deeds) }
             let act3 = fork { dockview.work.act_loop(news, deeds) }
-            let code = window(news, poke, watch, deeds)
+            let meters = fork { dockview.work.meter_loop(news, targets) }
+            let pcs = fork { dockview.work.pc_loop(news, drive) }
+            let code = window(news, poke, watch, deeds, targets)
             // Closed channels end the loops, and cancelling ends a request they still wait for.
             poke.close()
             watch.close()
             deeds.close()
+            targets.close()
             news.close()
             std.tasks.scope_token().cancel()
             std.tasks.Task.join_ok(move polls)
@@ -66,12 +76,15 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             std.tasks.Task.join_ok(move act1)
             std.tasks.Task.join_ok(move act2)
             std.tasks.Task.join_ok(move act3)
+            std.tasks.Task.join_ok(move meters)
+            std.tasks.Task.join_ok(move pcs)
             code
         }
         std.sync.Channel.release(move news)
         std.sync.Channel.release(move poke)
         std.sync.Channel.release(move watch)
         std.sync.Channel.release(move deeds)
+        std.sync.Channel.release(move targets)
         code
     }
 }

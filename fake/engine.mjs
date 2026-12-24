@@ -24,6 +24,37 @@ export const containers = () => [
   container(4, null, 'lonely', 'exited'),
 ];
 
+/** Enough projects to scroll through, with every state a tile can show. Mode "demo" serves them. */
+const crowd = () => {
+  const plan = {
+    shop: ['web', 'api', 'db', 'cache', 'search', 'queue', 'mailer', 'worker-1', 'worker-2', 'worker-3', 'payments', 'images', 'admin', 'metrics', '-seed', '-migrate'],
+    maps: ['tiles', 'geocoder', 'router', 'db', 'ui', '-import', '-elevation', '-index'],
+    lab: ['notebook', 'gpu-worker', 'minio', '-train', '-bench', '-old-notebook'],
+  };
+  const rows = [];
+  for (const [project, names] of Object.entries(plan)) for (const n of names) {
+    const up = !n.startsWith('-');
+    const i = rows.length + 1;
+    rows.push(container(i, project, `${project}-${n.replace(/^-/, '')}`, up ? 'running' : 'exited', up && i % 3 === 1 ? [{ PrivatePort: 80, PublicPort: 8000 + i, Type: 'tcp' }] : null));
+  }
+  rows[4].Status = 'Up 5 minutes (unhealthy)';
+  rows[9].State = 'restarting';
+  rows[17].State = 'paused';
+  rows[2].Ports = [5432, 5433].map((p) => ({ PrivatePort: p, PublicPort: p, Type: 'tcp' }));
+  return [...rows, container(90, null, 'registry', 'running', [{ PrivatePort: 5000, PublicPort: 5000, Type: 'tcp' }]), container(91, null, 'hello', 'exited')];
+};
+
+/** Each container keeps its own steady load, a little uneven, and its own amount of memory. */
+const stats = (n, state) => {
+  const now = Date.now() * 1e6;
+  const load = ((n * 37) % 100) / 60;
+  const wave = Math.sin(Date.now() / 3000 + n) * 0.4 * load * 1e9;
+  return state === 'exited' ? {} : {
+    cpu_stats: { cpu_usage: { total_usage: Math.round((now % 1e15) * load + wave) }, system_cpu_usage: (now % 1e15) * 8, online_cpus: 8 },
+    memory_stats: { usage: Math.round((60 + (n * 131) % 900 + 20 * Math.sin(Date.now() / 5000 + n)) * 1048576), stats: { inactive_file: 10 * 1048576 } },
+  };
+};
+
 /** One frame of a multiplexed log: stream 1 is stdout, 2 is stderr. */
 export const frame = (stream, text) => {
   const body = Buffer.from(text);
@@ -44,12 +75,12 @@ const json = (code, value) => reply(code, 'application/json', JSON.stringify(val
 // ----------------------------------------------------------------------------
 
 /**
- * Modes: ok, stall (accepts and never answers), drip (answers 1 byte at a time, slowly), cut (stops in the middle
+ * Modes: ok, stall (accepts and never answers), demo (many projects), drip (answers 1 byte at a time, slowly), cut (stops in the middle
  * of the promised body), garbage, error (500), biglog (a first log reply over the limit), tty, stopfail.
  */
 export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {} } = {}) {
   const pipe = `\\\\.\\pipe\\${name}`;
-  const state = { mode, stopMs, rows: containers(), calls: [], ticks: 0 };
+  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0 };
   const open = new Set();
 
   const answer = async (method, url, sock) => {
@@ -72,6 +103,7 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
     const [, , cid, verb] = url.split('?')[0].split('/');
     const row = state.rows.find((c) => c.Id === cid);
     if (!row) return sock.end(json(404, { message: `No such container: ${cid.slice(0, 12)}` }));
+    if (verb === 'stats') return sock.end(json(200, stats(parseInt(cid.replace(/^a+/, ''), 16) || 0, row.State)));
     if (verb === 'logs') {
       const tail = Number(new URL(url, 'http://x').searchParams.get('tail'));
       if (state.mode === 'biglog' && tail > 100) return sock.end(reply(200, 'application/vnd.docker.multiplexed-stream', Buffer.alloc(9_000_000, 65)));

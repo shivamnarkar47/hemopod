@@ -1,0 +1,59 @@
+// [INPUT]: depends on std.text; dockview.docker.Container
+// [OUTPUT]: provides percent(share), size(bytes), short_name(name, project), ago(seconds), first_port(container), ports(container)
+// [POS]: turns figures and names into the words on screen. home.blood, detail.blood and view.blood call it.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.words
+
+/// `share` 0 to 1 as a percentage, with one decimal below 10.
+pub fn percent(share: f32) -> str {
+    let p = std.num.max(share, 0.0) * 100.0
+    if p < 9.95 { "${std.text.fmt_f32_fixed(p, 1)}%" } else { "${std.text.fmt_f32_fixed(p, 0)}%" }
+}
+
+/// Bytes in the 1024-based units that Windows shows.
+pub fn size(bytes: u64) -> str {
+    let mb = bytes.to_f64() / 1_048_576.0
+    if mb < 1000.0 { return "${std.text.fmt_f64_fixed(mb, 0)} MB" }
+    let gb = mb / 1024.0
+    if gb < 100.0 { "${std.text.fmt_f64_fixed(gb, 1)} GB" } else { "${std.text.fmt_f64_fixed(gb, 0)} GB" }
+}
+
+priv fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }
+    true
+}
+
+/// The part of a container name that its project does not already say: "shop-db-1" in "shop" is "db".
+/// A second copy keeps its number.
+pub fn short_name(name: str, project: str) -> str {
+    let n = project.len()
+    if name.len() <= n + 1 || !name.starts_with(project) { return name.clone() }
+    if name.byte(n) != 45 && name.byte(n) != 95 { return name.clone() }
+    let rest = name[n + 1..name.len()].clone()
+    if rest.len() > 2 && (rest.ends_with("-1") || rest.ends_with("_1")) && !is_digits(rest[0..rest.len() - 2].clone()) {
+        return rest[0..rest.len() - 2].clone()
+    }
+    rest
+}
+
+pub fn ago(seconds: u64) -> str { if seconds == 0 { "now" } else { "${seconds} s ago" } }
+
+/// The first published port as ":8080", with a plus when there are more, or "".
+pub fn first_port(c: dockview.docker.Container) -> str {
+    let all = ports(c)
+    if all.len() == 0 { return "" }
+    let first = all[0].split(":")
+    if all.len() == 1 { ":${first[0]}" } else { ":${first[0]} +${all.len() - 1}" }
+}
+
+/// The published ports as "outside:inside", each once. The engine lists IPv4 and IPv6 apart.
+pub fn ports(c: dockview.docker.Container) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in c.ports {
+        if p.outside == 0 { continue }
+        let s = "${p.outside}:${p.inside}"
+        if !out.contains(s) { out.push(s) }
+    }
+    out
+}

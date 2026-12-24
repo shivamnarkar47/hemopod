@@ -1,6 +1,6 @@
-// [INPUT]: depends on dockview.docker (Engine, list, act, tail); dockview.model (News, Job); std.sync.Channel; std.tasks
-// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop
-// [POS]: background side of dockview. main.blood forks the loops. They alone wait for the engine, and answer with News.
+// [INPUT]: depends on dockview.docker (Engine, list, act, tail, meter); dockview.host.read; dockview.model (News, Job); std.sync.Channel; std.tasks
+// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop
+// [POS]: background side of dockview. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.work
 
@@ -9,6 +9,13 @@ priv const POLL_NS: u64 = 2_000_000_000
 /// Time between two reads of the open log.
 priv const LOG_NS: u64 = 1_000_000_000
 
+/// Time between two rounds of container measurements, and before the round that gives the first processor figures.
+priv const METER_NS: u64 = dockview.model.SAMPLE_S * 1_000_000_000
+priv const METER_FIRST_NS: u64 = 400_000_000
+/// Time between two readings of this PC, and before the first.
+priv const PC_MS: i64 = dockview.model.SAMPLE_S.to_i64() * 1000
+priv const PC_FIRST_MS: i64 = 400
+
 pub struct Deed {
     pub id: str
     pub name: str
@@ -16,11 +23,12 @@ pub struct Deed {
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, move job: dockview.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, move job: dockview.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
         .Watch(id) => { let _ = watch.try_send(move id) }
         .Act { id, name, act } => { let _ = deeds.try_send(Deed { id, name, act }) }
+        .Measure(ids) => { let _ = targets.try_send(move ids) }
     }
 }
 
@@ -71,5 +79,67 @@ pub fn act_loop(news: std.sync.Channel<dockview.model.News>, deeds: std.sync.Cha
         let deed = try { deeds.recv()? } catch { std.sync.ChannelClosed {} => return }
         let why = try { dockview.docker.act(deed.id, deed.act)?; "" } catch { e => e.words() }
         if news.send(.Acted { id: deed.id.clone(), name: deed.name.clone(), act: deed.act, why }).is_err() { return }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Measurements
+// ----------------------------------------------------------------------------
+
+priv struct Before {
+    id: str
+    meter: dockview.docker.Meter
+}
+
+priv fn before_of(all: Vec<Before>, id: str) -> Option<dockview.docker.Meter> {
+    for b in all { if b.id == id { return .Some(b.meter) } }
+    .None
+}
+
+/// Measures the newest target list every `METER_NS`. A container that gives no figures is left out of the round.
+pub fn meter_loop(news: std.sync.Channel<dockview.model.News>, targets: std.sync.Channel<Vec<str>>) needs { dockview.docker.Engine } {
+    let ids: Vec<str> = []
+    let past: Vec<Before> = []
+    let wait = METER_NS
+    loop {
+        match move targets.recv_timeout(if ids.len() == 0 { 3_600_000_000_000 } else { wait }) {
+            .Ok(next) => { ids = move next }
+            .Err(why) => { if why is .Closed { return } }
+        }
+        while move targets.try_recv() is .Ok(next) { ids = move next }
+        let now: Vec<Before> = []
+        let found: Vec<dockview.model.Usage> = []
+        let fresh = false
+        for id in ids {
+            let meter = try { dockview.docker.meter(id)? } catch {
+                dockview.docker.Error.Cancelled => return
+                // The engine is gone or stuck: the list reader reports it, and the next round tries again.
+                dockview.docker.Error.Offline | dockview.docker.Error.Slow(_) => break
+                // This one container is gone or gave no figures. The list says which.
+                dockview.docker.Error.Status { .. } | dockview.docker.Error.Reply(_) | dockview.docker.Error.Io(_) | dockview.docker.Error.Large(_) => continue
+            }
+            let cores: Option<f32> = match before_of(past, id) {
+                .Some(b) => .Some(dockview.docker.cores_between(b, meter))
+                .None => { fresh = true; .None }
+            }
+            now.push(Before { id: id.clone(), meter })
+            found.push(dockview.model.Usage { id: id.clone(), cores, memory: meter.memory })
+        }
+        past = move now
+        wait = if fresh { METER_FIRST_NS } else { METER_NS }
+        if news.send(.Measured(move found)).is_err() { return }
+    }
+}
+
+/// Reads this PC every `PC_MS`.
+pub fn pc_loop(news: std.sync.Channel<dockview.model.News>, drive: str) needs { dockview.host.Kernel, std.tasks.Tasks } {
+    let before = dockview.host.read(drive)
+    let pause = PC_FIRST_MS
+    loop {
+        try { std.tasks.sleep(std.time.millis(pause))? } catch { std.tasks.Cancelled {} => return }
+        pause = PC_MS
+        let pc = dockview.host.read(drive)
+        if news.send(.Sampled { cpu: dockview.host.cpu_share(before, pc), pc }).is_err() { return }
+        before = pc
     }
 }
