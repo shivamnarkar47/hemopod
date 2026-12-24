@@ -151,7 +151,7 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [name = 'dockview_fake', mode = 'ok'] = process.argv.slice(2);
+  const [name = 'hemopod_fake', mode = 'ok'] = process.argv.slice(2);
   const e = await startEngine(name, { mode, stopMs: 3000, log: console.log });
   console.log(`DOCKER_HOST=${e.host} mode=${mode}`);
 }

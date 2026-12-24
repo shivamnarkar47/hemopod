@@ -1,8 +1,8 @@
-// [INPUT]: depends on std.text; dockview.docker.Container
+// [INPUT]: depends on std.text; hemopod.docker.Container
 // [OUTPUT]: provides percent(share), size(bytes), short_name(name, project), ago(seconds), first_port(container), ports(container)
 // [POS]: turns figures and names into the words on screen. home.blood, detail.blood and view.blood call it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.words
+namespace hemopod.words
 
 /// `share` 0 to 1 as a percentage, with one decimal below 10.
 pub fn percent(share: f32) -> str {
@@ -40,7 +40,7 @@ pub fn short_name(name: str, project: str) -> str {
 pub fn ago(seconds: u64) -> str { if seconds == 0 { "now" } else { "${seconds} s ago" } }
 
 /// The first published port as ":8080", with a plus when there are more, or "".
-pub fn first_port(c: dockview.docker.Container) -> str {
+pub fn first_port(c: hemopod.docker.Container) -> str {
     let all = ports(c)
     if all.len() == 0 { return "" }
     let first = all[0].split(":")
@@ -48,7 +48,7 @@ pub fn first_port(c: dockview.docker.Container) -> str {
 }
 
 /// The published ports as "outside:inside", each once. The engine lists IPv4 and IPv6 apart.
-pub fn ports(c: dockview.docker.Container) -> Vec<str> {
+pub fn ports(c: hemopod.docker.Container) -> Vec<str> {
     let out: Vec<str> = []
     for p in c.ports {
         if p.outside == 0 { continue }

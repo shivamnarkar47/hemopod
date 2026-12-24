@@ -1,41 +1,41 @@
-// [INPUT]: depends on dockview.docker (list, tail, meter, act, pipe_of, Engine.Pipe); dockview.desktop.complaint; dockview.npipe.Kernel; std.tasks.PoolTasks
+// [INPUT]: depends on hemopod.docker (list, tail, meter, act, pipe_of, Engine.Pipe); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks
 // [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`
 // [POS]: console face of the engine client, beside the window in main.blood. fake/e2e.mjs drives it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.probe
+namespace hemopod.probe
 
-priv fn act_named(word: str) -> Option<dockview.docker.Act> {
+priv fn act_named(word: str) -> Option<hemopod.docker.Act> {
     if word == "start" { .Some(.Start) } else if word == "stop" { .Some(.Stop) } else if word == "restart" { .Some(.Restart) } else { .None }
 }
 
-priv fn answer(args: Vec<str>) -> str needs { dockview.docker.Engine } fails { dockview.docker.Error } {
+priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
     let out = ""
     if args.len() == 0 {
-        for c in dockview.docker.list()? { out.push("${c.project}\t${c.name}\t${c.state}\n") }
+        for c in hemopod.docker.list()? { out.push("${c.project}\t${c.name}\t${c.state}\n") }
         return out
     }
-    if args.len() == 1 && args[0] == "question" { return "${dockview.desktop.complaint()?}\n" }
+    if args.len() == 1 && args[0] == "question" { return "${hemopod.desktop.complaint()?}\n" }
     if args.len() != 2 { fail .Reply("usage: probe [logs|stats|start|stop|restart ID]") }
     if args[0] == "logs" {
-        for l in dockview.docker.tail(args[1])? { out.push("${if l.err { "err" } else { "out" }}\t${l.text}\n") }
+        for l in hemopod.docker.tail(args[1])? { out.push("${if l.err { "err" } else { "out" }}\t${l.text}\n") }
         return out
     }
     if args[0] == "stats" {
-        let m = dockview.docker.meter(args[1])?
+        let m = hemopod.docker.meter(args[1])?
         return "${m.used}\t${m.engine}\t${m.cpus}\t${m.memory}\n"
     }
     let .Some(a) = act_named(args[0]) else { fail .Reply("unknown command ${args[0]}") }
-    dockview.docker.act(args[1], a)?
+    hemopod.docker.act(args[1], a)?
     "done\n"
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     let text = try {
-        let pipe = dockview.docker.pipe_of(std.sys.Env.var("DOCKER_HOST"))?
-        provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, dockview.npipe.Kernel, dockview.docker.Engine.Pipe(move pipe) } { answer(args)? }
+        let pipe = hemopod.docker.pipe_of(std.sys.Env.var("DOCKER_HOST"))?
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, hemopod.docker.Engine.Pipe(move pipe) } { answer(args)? }
     } catch {
-        e => { std.sys.Stdio.eprintln("dockview: ${e.words()}"); return 1 }
+        e => { std.sys.Stdio.eprintln("hemopod: ${e.words()}"); return 1 }
     }
     std.sys.Stdio.write_out(text)?
     0

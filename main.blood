@@ -1,8 +1,8 @@
-// [INPUT]: depends on dockview.model (State, update, apply); dockview.view.draw; dockview.work (hand_out and the loops); dockview.docker.Engine.Pipe; dockview.npipe.Kernel; dockview.host.Kernel; dockview.desktop.Shell; ui.app.Runner; std.tasks.PoolTasks
+// [INPUT]: depends on hemopod.model (State, update, apply); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.docker.Engine.Pipe; hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; ui.app.Runner; std.tasks.PoolTasks
 // [OUTPUT]: provides main: the window, or with `--start-engine` only a silent engine start for the Windows login
-// [POS]: entry of dockview. It connects the window thread to the background tasks and holds no rules of its own.
+// [POS]: entry of hemopod. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview
+namespace hemopod
 
 /// How often an idle window looks for news from the background.
 const LOOK_MS: u64 = 100
@@ -11,71 +11,72 @@ const RUNNING: u8 = 1
 
 /// Runs the window until the user closes it. Returns the exit status: 2 when no window opened.
 fn window(
-    news: std.sync.Channel<dockview.model.News>,
+    news: std.sync.Channel<hemopod.model.News>,
     poke: std.sync.Channel<u8>,
     watch: std.sync.Channel<str>,
-    deeds: std.sync.Channel<dockview.work.Deed>,
+    deeds: std.sync.Channel<hemopod.work.Deed>,
     targets: std.sync.Channel<Vec<str>>,
-    turns: std.sync.Channel<dockview.desktop.Turn>,
+    turns: std.sync.Channel<hemopod.desktop.Turn>,
     local: bool,
-) -> u8 needs { ui.WindowHost } {
-    let s = dockview.model.State { local }
-    let r = ui.app.Runner.open<ui.app.Main, dockview.model.Msg>()
+) -> u8 needs { ui.WindowHost, hemopod.badge.Desk } {
+    let s = hemopod.model.State { local }
+    let r = ui.app.Runner.open<ui.app.Main, hemopod.model.Msg>()
     defer r.close()
     r.set_idle_wait_ms(LOOK_MS)
     let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1120.0, h: 780.0 }, min: .Some(ui.app.Size { w: 720.0, h: 520.0 }) } }
     let phase = STARTING
     while r.next(mut s,
-        { _s, mut sh => sh.window_with(ui.app.MAIN, "dockview", spec) },
-        { _w, s, mut v => dockview.view.draw(s, mut v) },
+        { _s, mut sh => sh.window_with(ui.app.MAIN, "Hemopod", spec) },
+        { _w, s, mut v => hemopod.view.draw(s, mut v) },
         { mut s, move msg, mut c =>
             let asked = s.asking
-            dockview.model.update(mut s, msg)
-            if s.asking && !asked { c.focus(dockview.view.cancel_id()) }
+            hemopod.model.update(mut s, msg)
+            if s.asking && !asked { c.focus(hemopod.view.cancel_id()) }
         }) {
         if phase == STARTING {
             if !r.is_open(ui.app.MAIN) { return 2 }
             phase = RUNNING
+            let _ = hemopod.badge.put_on()
         }
         let changed = false
-        while move news.try_recv() is .Ok(found) { if dockview.model.apply(mut s, move found) { changed = true } }
+        while move news.try_recv() is .Ok(found) { if hemopod.model.apply(mut s, move found) { changed = true } }
         if changed { r.invalidate(ui.app.MAIN) }
-        for job in move std.mem.take(mut s.jobs) { dockview.work.hand_out(poke, watch, deeds, targets, turns, move job) }
+        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, move job) }
     }
     0
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
-    let pipe = try { dockview.docker.pipe_of(std.sys.Env.var("DOCKER_HOST"))? } catch {
-        e => { std.sys.Stdio.eprintln("dockview: ${e.words()}"); return 1 }
+    let pipe = try { hemopod.docker.pipe_of(std.sys.Env.var("DOCKER_HOST"))? } catch {
+        e => { std.sys.Stdio.eprintln("hemopod: ${e.words()}"); return 1 }
     }
     let drive = "${std.sys.Env.var("SystemDrive") ?? "C:"}\\"
     // Another engine is not Docker Desktop's to start.
-    let local = pipe == dockview.docker.PIPE
+    let local = pipe == hemopod.docker.PIPE
     let root = "${std.sys.Env.var("ProgramFiles") ?? r"C:\Program Files"}\\Docker\\Docker"
-    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, dockview.npipe.Kernel, dockview.host.Kernel, dockview.desktop.Shell, dockview.docker.Engine.Pipe(move pipe) } {
+    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, hemopod.host.Kernel, hemopod.desktop.Shell, hemopod.badge.Desk, hemopod.docker.Engine.Pipe(move pipe) } {
         if std.os.args().contains("--start-engine") {
-            let why = dockview.work.start_engine(root)
+            let why = hemopod.work.start_engine(root)
             if why.is_empty() { return 0 }
-            std.sys.Stdio.eprintln("dockview: ${why}")
+            std.sys.Stdio.eprintln("hemopod: ${why}")
             return 1
         }
-        let news = std.sync.Channel.new<dockview.model.News>(64)
+        let news = std.sync.Channel.new<hemopod.model.News>(64)
         let poke = std.sync.Channel.new<u8>(1)
         let watch = std.sync.Channel.unbounded<str>()
-        let deeds = std.sync.Channel.unbounded<dockview.work.Deed>()
+        let deeds = std.sync.Channel.unbounded<hemopod.work.Deed>()
         let targets = std.sync.Channel.unbounded<Vec<str>>()
-        let turns = std.sync.Channel.unbounded<dockview.desktop.Turn>()
+        let turns = std.sync.Channel.unbounded<hemopod.desktop.Turn>()
         let code = scope {
-            let polls = fork { dockview.work.poll_loop(news, poke) }
-            let logs = fork { dockview.work.log_loop(news, watch) }
+            let polls = fork { hemopod.work.poll_loop(news, poke) }
+            let logs = fork { hemopod.work.log_loop(news, watch) }
             // Three containers can start or stop at the same time.
-            let act1 = fork { dockview.work.act_loop(news, deeds) }
-            let act2 = fork { dockview.work.act_loop(news, deeds) }
-            let act3 = fork { dockview.work.act_loop(news, deeds) }
-            let meters = fork { dockview.work.meter_loop(news, targets) }
-            let pcs = fork { dockview.work.pc_loop(news, drive) }
-            let turner = fork { dockview.work.turn_loop(news, turns, root) }
+            let act1 = fork { hemopod.work.act_loop(news, deeds) }
+            let act2 = fork { hemopod.work.act_loop(news, deeds) }
+            let act3 = fork { hemopod.work.act_loop(news, deeds) }
+            let meters = fork { hemopod.work.meter_loop(news, targets) }
+            let pcs = fork { hemopod.work.pc_loop(news, drive) }
+            let turner = fork { hemopod.work.turn_loop(news, turns, root) }
             let code = window(news, poke, watch, deeds, targets, turns, local)
             // Closed channels end the loops, and cancelling ends a request they still wait for.
             poke.close()

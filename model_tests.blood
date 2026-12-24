@@ -1,107 +1,107 @@
-// [INPUT]: depends on dockview.model
+// [INPUT]: depends on hemopod.model
 // [OUTPUT]: provides tests of selection, questions, actions, groups, measurements, log following and failure states
 // [POS]: test sibling of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.model_tests
+namespace hemopod.model_tests
 
-priv fn box(id: str, name: str, state: str) -> dockview.docker.Container {
-    dockview.docker.Container { id: id.clone(), name: name.clone(), project: "p", image: "i", state: state.clone(), status: "", ports: [] }
+priv fn box(id: str, name: str, state: str) -> hemopod.docker.Container {
+    hemopod.docker.Container { id: id.clone(), name: name.clone(), project: "p", image: "i", state: state.clone(), status: "", ports: [] }
 }
 
 /// Two containers, with "web" open and no work left over.
-priv fn opened() -> dockview.model.State {
-    let s = dockview.model.State {}
-    let _ = dockview.model.apply(mut s, .Listed([box("a1", "web", "running"), box("b2", "db", "exited")]))
-    dockview.model.update(mut s, .Open(dockview.model.key_of("a1")))
+priv fn opened() -> hemopod.model.State {
+    let s = hemopod.model.State {}
+    let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web", "running"), box("b2", "db", "exited")]))
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("a1")))
     s.jobs.clear()
     s
 }
 
-priv fn line(text: str) -> dockview.logs.Line { dockview.logs.Line { text: text.clone(), err: false } }
+priv fn line(text: str) -> hemopod.logs.Line { hemopod.logs.Line { text: text.clone(), err: false } }
 
 test "a closed page keeps its container for the way out" {
     let s = opened()
     assert s.open && s.picked_name == "web"
-    dockview.model.update(mut s, .Close)
-    assert !s.open && s.picked == "a1" && !dockview.model.can(s, .Stop)
+    hemopod.model.update(mut s, .Close)
+    assert !s.open && s.picked == "a1" && !hemopod.model.can(s, .Stop)
     assert s.jobs[0] is .Watch(_)
 }
 
 test "coming back to a container keeps its log, another one starts empty" {
     let s = opened()
-    let _ = dockview.model.apply(mut s, .Logged { id: "a1", lines: [line("1")] })
-    dockview.model.update(mut s, .Close)
-    dockview.model.update(mut s, .Open(dockview.model.key_of("a1")))
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("1")] })
+    hemopod.model.update(mut s, .Close)
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("a1")))
     assert s.open && s.lines.len() == 1
-    dockview.model.update(mut s, .Open(dockview.model.key_of("b2")))
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
     assert s.lines.len() == 0 && !s.log_loaded
 }
 
 test "a click on a container that is gone does nothing" {
     let s = opened()
-    dockview.model.update(mut s, .Open(dockview.model.key_of("zz")))
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("zz")))
     assert s.picked == "a1" && s.jobs.len() == 0
 }
 
 test "an unchanged list changes nothing on screen" {
     let s = opened()
-    assert !dockview.model.apply(mut s, .Listed([box("a1", "web", "running"), box("b2", "db", "exited")]))
-    assert dockview.model.apply(mut s, .Listed([box("a1", "web", "exited"), box("b2", "db", "exited")]))
+    assert !hemopod.model.apply(mut s, .Listed([box("a1", "web", "running"), box("b2", "db", "exited")]))
+    assert hemopod.model.apply(mut s, .Listed([box("a1", "web", "exited"), box("b2", "db", "exited")]))
 }
 
 test "stop and restart run only after a yes" {
     let s = opened()
-    dockview.model.update(mut s, .Do(.Stop))
+    hemopod.model.update(mut s, .Do(.Stop))
     assert s.asking && s.jobs.len() == 0 && s.busy.len() == 0
-    dockview.model.update(mut s, .Cancel)
-    dockview.model.update(mut s, .Confirm)
+    hemopod.model.update(mut s, .Cancel)
+    hemopod.model.update(mut s, .Confirm)
     assert !s.asking && s.jobs.len() == 0
-    dockview.model.update(mut s, .Do(.Restart))
-    dockview.model.update(mut s, .Confirm)
+    hemopod.model.update(mut s, .Do(.Restart))
+    hemopod.model.update(mut s, .Confirm)
     assert s.jobs.len() == 1 && s.busy[0].act == .Restart
 }
 
 test "the question goes away when its container stopped or the engine fails" {
     let s = opened()
-    dockview.model.update(mut s, .Do(.Stop))
-    let _ = dockview.model.apply(mut s, .Listed([box("a1", "web", "exited"), box("b2", "db", "exited")]))
+    hemopod.model.update(mut s, .Do(.Stop))
+    let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web", "exited"), box("b2", "db", "exited")]))
     s.jobs.clear()
-    dockview.model.update(mut s, .Confirm)
+    hemopod.model.update(mut s, .Confirm)
     assert !s.asking && s.jobs.len() == 0
     let t = opened()
-    dockview.model.update(mut t, .Do(.Stop))
-    let _ = dockview.model.apply(mut t, .ListFailed { why: "slow", offline: false })
+    hemopod.model.update(mut t, .Do(.Stop))
+    let _ = hemopod.model.apply(mut t, .ListFailed { why: "slow", offline: false })
     assert !t.asking
 }
 
 test "a start runs at once" {
     let s = opened()
-    dockview.model.update(mut s, .Open(dockview.model.key_of("b2")))
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
     s.jobs.clear()
-    dockview.model.update(mut s, .Do(.Start))
+    hemopod.model.update(mut s, .Do(.Start))
     assert !s.asking && s.jobs.len() == 1
 }
 
 test "an action runs once until the engine answers" {
     let s = opened()
-    assert dockview.model.can(s, .Stop) && dockview.model.can(s, .Restart) && !dockview.model.can(s, .Start)
-    dockview.model.update(mut s, .Do(.Stop))
-    dockview.model.update(mut s, .Confirm)
-    dockview.model.update(mut s, .Confirm)
-    dockview.model.update(mut s, .Do(.Restart))
+    assert hemopod.model.can(s, .Stop) && hemopod.model.can(s, .Restart) && !hemopod.model.can(s, .Start)
+    hemopod.model.update(mut s, .Do(.Stop))
+    hemopod.model.update(mut s, .Confirm)
+    hemopod.model.update(mut s, .Confirm)
+    hemopod.model.update(mut s, .Do(.Restart))
     assert s.jobs.len() == 1 && s.busy.len() == 1 && !s.asking
-    assert dockview.model.apply(mut s, .Acted { id: "a1", name: "web", act: .Stop, why: "" })
+    assert hemopod.model.apply(mut s, .Acted { id: "a1", name: "web", act: .Stop, why: "" })
     assert s.busy.len() == 0 && !s.noticed
     assert s.jobs[1] is .Poll
 }
 
 test "projects with a running container come first" {
-    let rows: Vec<dockview.docker.Container> = [box("a", "a", "exited"), box("b", "b", "running"), box("c", "c", "exited"), box("d", "d", "running")]
+    let rows: Vec<hemopod.docker.Container> = [box("a", "a", "exited"), box("b", "b", "running"), box("c", "c", "exited"), box("d", "d", "running")]
     rows[0].project = "dead"
     rows[1].project = "standalone"
     rows[2].project = "work"
     rows[3].project = "work"
-    let g = dockview.model.groups(rows)
+    let g = hemopod.model.groups(rows)
     assert g.len() == 3 && g[0].name == "work" && g[1].name == "standalone" && g[2].name == "dead"
     assert g[0].live[0] == 3 && g[0].idle[0] == 2
 }
@@ -109,109 +109,109 @@ test "projects with a running container come first" {
 test "measurements follow the running containers" {
     let s = opened()
     assert s.gauges.len() == 1
-    let _ = dockview.model.apply(mut s, .Measured([
-        dockview.model.Usage { id: "a1", cores: .None, memory: 100 }
-        dockview.model.Usage { id: "gone", cores: .Some(1.0), memory: 5 }
+    let _ = hemopod.model.apply(mut s, .Measured([
+        hemopod.model.Usage { id: "a1", cores: .None, memory: 100 }
+        hemopod.model.Usage { id: "gone", cores: .Some(1.0), memory: 5 }
     ]))
     assert s.gauges[0].memory.last() == 100.0 && s.gauges[0].cores.count == 0
     // A changed row of the same running set starts no new round and keeps the history.
-    let _ = dockview.model.apply(mut s, .Listed([box("a1", "web2", "running"), box("b2", "db", "exited")]))
+    let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web2", "running"), box("b2", "db", "exited")]))
     let measures: u64 = 0
     for j in s.jobs { if j is .Measure(_) { measures += 1 } }
     assert measures == 0 && s.gauges[0].memory.count == 1
-    let _ = dockview.model.apply(mut s, .Listed([box("b2", "db", "running")]))
+    let _ = hemopod.model.apply(mut s, .Listed([box("b2", "db", "running")]))
     assert s.gauges.len() == 1 && s.gauges[0].id == "b2"
 }
 
 test "a series keeps only its newest values" {
-    let s = dockview.model.Series {}
+    let s = hemopod.model.Series {}
     for i in 0..100 { s.add(i.to_f32()) }
-    assert s.values.len() == dockview.model.HISTORY && s.last() == 99.0 && s.count == 100
+    assert s.values.len() == hemopod.model.HISTORY && s.last() == 99.0 && s.count == 100
 }
 
 test "a failed action says what failed and frees the container" {
     let s = opened()
-    dockview.model.update(mut s, .Do(.Stop))
-    dockview.model.update(mut s, .Confirm)
-    let _ = dockview.model.apply(mut s, .Acted { id: "a1", name: "web", act: .Stop, why: "denied" })
+    hemopod.model.update(mut s, .Do(.Stop))
+    hemopod.model.update(mut s, .Confirm)
+    let _ = hemopod.model.apply(mut s, .Acted { id: "a1", name: "web", act: .Stop, why: "denied" })
     assert s.notice == "Could not stop web: denied"
-    assert dockview.model.can(s, .Stop)
+    assert hemopod.model.can(s, .Stop)
 }
 
 test "a recreated container stays open under its new id" {
     let s = opened()
-    let _ = dockview.model.apply(mut s, .Listed([box("c3", "web", "running")]))
+    let _ = hemopod.model.apply(mut s, .Listed([box("c3", "web", "running")]))
     assert s.picked == "c3"
     assert s.jobs[0] is .Watch(_)
 }
 
 test "a removed container closes with a notice" {
     let s = opened()
-    let _ = dockview.model.apply(mut s, .Listed([box("b2", "db", "exited")]))
+    let _ = hemopod.model.apply(mut s, .Listed([box("b2", "db", "exited")]))
     assert !s.open && s.noticed && s.notice == "web was removed"
 }
 
 test "a slow engine keeps the list and blocks actions, a stopped engine clears it" {
     let s = opened()
-    let _ = dockview.model.apply(mut s, .ListFailed { why: "slow", offline: false })
-    assert s.rows.len() == 2 && s.picked == "a1" && !dockview.model.can(s, .Stop)
-    let _ = dockview.model.apply(mut s, .ListFailed { why: "off", offline: true })
+    let _ = hemopod.model.apply(mut s, .ListFailed { why: "slow", offline: false })
+    assert s.rows.len() == 2 && s.picked == "a1" && !hemopod.model.can(s, .Stop)
+    let _ = hemopod.model.apply(mut s, .ListFailed { why: "off", offline: true })
     assert s.rows.len() == 0 && !s.open && !s.loaded && s.gauges.len() == 0
-    let _ = dockview.model.apply(mut s, .Listed([box("a1", "web", "running")]))
+    let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web", "running")]))
     assert s.trouble == "" && s.loaded && s.notice == ""
 }
 
 test "log lines of another container are dropped" {
     let s = opened()
-    assert !dockview.model.apply(mut s, .Logged { id: "b2", lines: [line("x")] })
+    assert !hemopod.model.apply(mut s, .Logged { id: "b2", lines: [line("x")] })
     assert !s.log_loaded
 }
 
 test "scrolling up holds the log still until it follows again" {
     let s = opened()
-    assert dockview.model.apply(mut s, .Logged { id: "a1", lines: [line("1")] })
-    dockview.model.update(mut s, .Scroll { pane: .Log, to: 51.0 })
-    assert !dockview.model.apply(mut s, .Logged { id: "a1", lines: [line("2")] })
-    dockview.model.update(mut s, .Scroll { pane: .Log, to: 0.0 })
-    assert dockview.model.apply(mut s, .Logged { id: "a1", lines: [line("2")] })
+    assert hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("1")] })
+    hemopod.model.update(mut s, .Scroll { pane: .Log, to: 51.0 })
+    assert !hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("2")] })
+    hemopod.model.update(mut s, .Scroll { pane: .Log, to: 0.0 })
+    assert hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("2")] })
     assert s.lines[0].text == "2"
 }
 
 test "a log failure goes away with the next good read" {
     let s = opened()
-    let _ = dockview.model.apply(mut s, .LogFailed { id: "a1", why: "slow" })
+    let _ = hemopod.model.apply(mut s, .LogFailed { id: "a1", why: "slow" })
     assert s.log_trouble == "slow"
-    let _ = dockview.model.apply(mut s, .Logged { id: "a1", lines: [] })
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [] })
     assert s.log_trouble == ""
 }
 
 test "the engine starts at once and stops only after a yes" {
-    let s = dockview.model.State { local: true }
-    let _ = dockview.model.apply(mut s, .ListFailed { why: "off", offline: true })
-    assert dockview.model.can_turn(s, .On) && !dockview.model.can_turn(s, .Off)
-    dockview.model.update(mut s, .Engine(.On))
-    dockview.model.update(mut s, .Engine(.On))
+    let s = hemopod.model.State { local: true }
+    let _ = hemopod.model.apply(mut s, .ListFailed { why: "off", offline: true })
+    assert hemopod.model.can_turn(s, .On) && !hemopod.model.can_turn(s, .Off)
+    hemopod.model.update(mut s, .Engine(.On))
+    hemopod.model.update(mut s, .Engine(.On))
     let turns: u64 = 0
     for j in s.jobs { if j is .Engine(_) { turns += 1 } }
     assert turns == 1 && s.turning == .Some(.On)
-    let _ = dockview.model.apply(mut s, .Listed([box("a1", "web", "running")]))
-    let _ = dockview.model.apply(mut s, .Turned { turn: .On, why: "" })
+    let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web", "running")]))
+    let _ = hemopod.model.apply(mut s, .Turned { turn: .On, why: "" })
     s.jobs.clear()
-    dockview.model.update(mut s, .Engine(.Off))
-    assert s.asking && s.jobs.len() == 0 && dockview.model.running(s) == 1
-    dockview.model.update(mut s, .Confirm)
+    hemopod.model.update(mut s, .Engine(.Off))
+    assert s.asking && s.jobs.len() == 0 && hemopod.model.running(s) == 1
+    hemopod.model.update(mut s, .Confirm)
     assert s.jobs[0] is .Engine(.Off)
 }
 
 test "a failed engine start says why and allows another try" {
-    let s = dockview.model.State { local: true }
-    dockview.model.update(mut s, .Engine(.On))
-    let _ = dockview.model.apply(mut s, .Turned { turn: .On, why: "no file" })
-    assert s.notice == "Could not start the engine: no file" && dockview.model.can_turn(s, .On)
+    let s = hemopod.model.State { local: true }
+    hemopod.model.update(mut s, .Engine(.On))
+    let _ = hemopod.model.apply(mut s, .Turned { turn: .On, why: "no file" })
+    assert s.notice == "Could not start the engine: no file" && hemopod.model.can_turn(s, .On)
 }
 
 test "an engine elsewhere cannot be stopped from here" {
     let s = opened()
-    dockview.model.update(mut s, .Engine(.Off))
-    assert !s.asking && !dockview.model.can_turn(s, .Off)
+    hemopod.model.update(mut s, .Engine(.Off))
+    assert !s.asking && !hemopod.model.can_turn(s, .Off)
 }

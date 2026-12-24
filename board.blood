@@ -2,7 +2,7 @@
 // [OUTPUT]: provides Section, columns, tile_width, block, section_of, place, rank_in, lerp, between, and the home page sizes
 // [POS]: geometry of the home page as plain numbers. home.blood draws from it, and view.blood finds with it the tile a page grows from.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.board
+namespace hemopod.board
 
 pub const PAD: f32 = 24.0
 pub const GAP: f32 = 8.0

@@ -1,8 +1,8 @@
-// [INPUT]: depends on dockview.docker (Engine, list, awake, act, tail, meter); dockview.desktop (launch, complaint); dockview.host.read; dockview.model (News, Job); std.sync.Channel; std.tasks
+// [INPUT]: depends on hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host.read; hemopod.model (News, Job); std.sync.Channel; std.tasks
 // [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine
-// [POS]: background side of dockview. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
+// [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.work
+namespace hemopod.work
 
 /// Time between two reads of the container list.
 priv const POLL_NS: u64 = 2_000_000_000
@@ -10,20 +10,20 @@ priv const POLL_NS: u64 = 2_000_000_000
 priv const LOG_NS: u64 = 1_000_000_000
 
 /// Time between two rounds of container measurements, and before the round that gives the first processor figures.
-priv const METER_NS: u64 = dockview.model.SAMPLE_S * 1_000_000_000
+priv const METER_NS: u64 = hemopod.model.SAMPLE_S * 1_000_000_000
 priv const METER_FIRST_NS: u64 = 400_000_000
 /// Time between two readings of this PC, and before the first.
-priv const PC_MS: i64 = dockview.model.SAMPLE_S.to_i64() * 1000
+priv const PC_MS: i64 = hemopod.model.SAMPLE_S.to_i64() * 1000
 priv const PC_FIRST_MS: i64 = 400
 
 pub struct Deed {
     pub id: str
     pub name: str
-    pub act: dockview.docker.Act
+    pub act: hemopod.docker.Act
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<dockview.desktop.Turn>, move job: dockview.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, move job: hemopod.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
         .Watch(id) => { let _ = watch.try_send(move id) }
@@ -34,10 +34,10 @@ pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds:
 }
 
 /// Reads the list now, on every poke, and every `POLL_NS`.
-pub fn poll_loop(news: std.sync.Channel<dockview.model.News>, poke: std.sync.Channel<u8>) needs { dockview.docker.Engine } {
+pub fn poll_loop(news: std.sync.Channel<hemopod.model.News>, poke: std.sync.Channel<u8>) needs { hemopod.docker.Engine } {
     loop {
-        let found: dockview.model.News = try { .Listed(dockview.docker.list()?) } catch {
-            dockview.docker.Error.Offline => .ListFailed { why: dockview.docker.Error.Offline.words(), offline: true }
+        let found: hemopod.model.News = try { .Listed(hemopod.docker.list()?) } catch {
+            hemopod.docker.Error.Offline => .ListFailed { why: hemopod.docker.Error.Offline.words(), offline: true }
             e => .ListFailed { why: e.words(), offline: false }
         }
         if news.send(move found).is_err() { return }
@@ -61,13 +61,13 @@ priv fn next_order(watch: std.sync.Channel<str>, mut id: str) -> Order {
 }
 
 /// Reads the log of the newest watched container every `LOG_NS`.
-pub fn log_loop(news: std.sync.Channel<dockview.model.News>, watch: std.sync.Channel<str>) needs { dockview.docker.Engine } {
+pub fn log_loop(news: std.sync.Channel<hemopod.model.News>, watch: std.sync.Channel<str>) needs { hemopod.docker.Engine } {
     let id = std.text.show(0u64)
     id.clear()
     loop {
         if next_order(watch, mut id) is .Quit { return }
         if id.is_empty() { continue }
-        let found: dockview.model.News = try { .Logged { id: id.clone(), lines: dockview.docker.tail(id)? } } catch {
+        let found: hemopod.model.News = try { .Logged { id: id.clone(), lines: hemopod.docker.tail(id)? } } catch {
             e => .LogFailed { id: id.clone(), why: e.words() }
         }
         if news.send(move found).is_err() { return }
@@ -75,10 +75,10 @@ pub fn log_loop(news: std.sync.Channel<dockview.model.News>, watch: std.sync.Cha
 }
 
 /// Runs actions one after the other. Several of these loops share the queue.
-pub fn act_loop(news: std.sync.Channel<dockview.model.News>, deeds: std.sync.Channel<Deed>) needs { dockview.docker.Engine } {
+pub fn act_loop(news: std.sync.Channel<hemopod.model.News>, deeds: std.sync.Channel<Deed>) needs { hemopod.docker.Engine } {
     loop {
         let deed = try { deeds.recv()? } catch { std.sync.ChannelClosed {} => return }
-        let why = try { dockview.docker.act(deed.id, deed.act)?; "" } catch { e => e.words() }
+        let why = try { hemopod.docker.act(deed.id, deed.act)?; "" } catch { e => e.words() }
         if news.send(.Acted { id: deed.id.clone(), name: deed.name.clone(), act: deed.act, why }).is_err() { return }
     }
 }
@@ -89,16 +89,16 @@ pub fn act_loop(news: std.sync.Channel<dockview.model.News>, deeds: std.sync.Cha
 
 priv struct Before {
     id: str
-    meter: dockview.docker.Meter
+    meter: hemopod.docker.Meter
 }
 
-priv fn before_of(all: Vec<Before>, id: str) -> Option<dockview.docker.Meter> {
+priv fn before_of(all: Vec<Before>, id: str) -> Option<hemopod.docker.Meter> {
     for b in all { if b.id == id { return .Some(b.meter) } }
     .None
 }
 
 /// Measures the newest target list every `METER_NS`. A container that gives no figures is left out of the round.
-pub fn meter_loop(news: std.sync.Channel<dockview.model.News>, targets: std.sync.Channel<Vec<str>>) needs { dockview.docker.Engine } {
+pub fn meter_loop(news: std.sync.Channel<hemopod.model.News>, targets: std.sync.Channel<Vec<str>>) needs { hemopod.docker.Engine } {
     let ids: Vec<str> = []
     let past: Vec<Before> = []
     let wait = METER_NS
@@ -109,22 +109,22 @@ pub fn meter_loop(news: std.sync.Channel<dockview.model.News>, targets: std.sync
         }
         while move targets.try_recv() is .Ok(next) { ids = move next }
         let now: Vec<Before> = []
-        let found: Vec<dockview.model.Usage> = []
+        let found: Vec<hemopod.model.Usage> = []
         let fresh = false
         for id in ids {
-            let meter = try { dockview.docker.meter(id)? } catch {
-                dockview.docker.Error.Cancelled => return
+            let meter = try { hemopod.docker.meter(id)? } catch {
+                hemopod.docker.Error.Cancelled => return
                 // The engine is gone or stuck: the list reader reports it, and the next round tries again.
-                dockview.docker.Error.Offline | dockview.docker.Error.Slow(_) => break
+                hemopod.docker.Error.Offline | hemopod.docker.Error.Slow(_) => break
                 // This one container is gone or gave no figures. The list says which.
-                dockview.docker.Error.Status { .. } | dockview.docker.Error.Reply(_) | dockview.docker.Error.Io(_) | dockview.docker.Error.Large(_) => continue
+                hemopod.docker.Error.Status { .. } | hemopod.docker.Error.Reply(_) | hemopod.docker.Error.Io(_) | hemopod.docker.Error.Large(_) => continue
             }
             let cores: Option<f32> = match before_of(past, id) {
-                .Some(b) => .Some(dockview.docker.cores_between(b, meter))
+                .Some(b) => .Some(hemopod.docker.cores_between(b, meter))
                 .None => { fresh = true; .None }
             }
             now.push(Before { id: id.clone(), meter })
-            found.push(dockview.model.Usage { id: id.clone(), cores, memory: meter.memory })
+            found.push(hemopod.model.Usage { id: id.clone(), cores, memory: meter.memory })
         }
         past = move now
         wait = if fresh { METER_FIRST_NS } else { METER_NS }
@@ -133,14 +133,14 @@ pub fn meter_loop(news: std.sync.Channel<dockview.model.News>, targets: std.sync
 }
 
 /// Reads this PC every `PC_MS`.
-pub fn pc_loop(news: std.sync.Channel<dockview.model.News>, drive: str) needs { dockview.host.Kernel, std.tasks.Tasks } {
-    let before = dockview.host.read(drive)
+pub fn pc_loop(news: std.sync.Channel<hemopod.model.News>, drive: str) needs { hemopod.host.Kernel, std.tasks.Tasks } {
+    let before = hemopod.host.read(drive)
     let pause = PC_FIRST_MS
     loop {
         try { std.tasks.sleep(std.time.millis(pause))? } catch { std.tasks.Cancelled {} => return }
         pause = PC_MS
-        let pc = dockview.host.read(drive)
-        if news.send(.Sampled { cpu: dockview.host.cpu_share(before, pc), pc }).is_err() { return }
+        let pc = hemopod.host.read(drive)
+        if news.send(.Sampled { cpu: hemopod.host.cpu_share(before, pc), pc }).is_err() { return }
         before = pc
     }
 }
@@ -154,8 +154,8 @@ priv const TURN_LOOK_MS: i64 = 1000
 priv const TURN_LIMIT_S: u64 = 180
 
 /// True when the engine is where `turn` sends it.
-priv fn arrived(turn: dockview.desktop.Turn) -> bool needs { dockview.docker.Engine } {
-    let off = try { dockview.docker.awake()?; false } catch {
+priv fn arrived(turn: hemopod.desktop.Turn) -> bool needs { hemopod.docker.Engine } {
+    let off = try { hemopod.docker.awake()?; false } catch {
         e => {
             if !(e is .Offline) { return false }
             true
@@ -165,19 +165,19 @@ priv fn arrived(turn: dockview.desktop.Turn) -> bool needs { dockview.docker.Eng
 }
 
 /// What Docker Desktop asks the user now, or "". A failed read is tried again at the next look.
-priv fn asked() -> str needs { dockview.npipe.Kernel, std.tasks.Tasks, std.sys.Clock } {
-    let got: Result<str, dockview.docker.Error> = provide { dockview.docker.Engine.Pipe(dockview.desktop.QUESTIONS.clone()) } { try dockview.desktop.complaint() }
+priv fn asked() -> str needs { hemopod.npipe.Kernel, std.tasks.Tasks, std.sys.Clock } {
+    let got: Result<str, hemopod.docker.Error> = provide { hemopod.docker.Engine.Pipe(hemopod.desktop.QUESTIONS.clone()) } { try hemopod.desktop.complaint() }
     match got {
         .Ok(text) => text
         .Err(_) => ""
     }
 }
 
-priv fn turned(root: str, turn: dockview.desktop.Turn) -> str
-    needs { dockview.docker.Engine, dockview.npipe.Kernel, dockview.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
+priv fn turned(root: str, turn: hemopod.desktop.Turn) -> str
+    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, hemopod.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
     fails { std.tasks.Cancelled }
 {
-    let why = dockview.desktop.launch(root, turn)
+    let why = hemopod.desktop.launch(root, turn)
     if !why.is_empty() { return why }
     let start = std.sys.Clock.now()
     while (std.sys.Clock.now() - start) / 1_000_000_000 < TURN_LIMIT_S {
@@ -193,15 +193,15 @@ priv fn turned(root: str, turn: dockview.desktop.Turn) -> str
 
 /// Starts the engine unless it already serves requests. Returns why it failed, or "".
 pub fn start_engine(root: str) -> str
-    needs { dockview.docker.Engine, dockview.npipe.Kernel, dockview.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
+    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, hemopod.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
 {
     if arrived(.On) { return "" }
     try { turned(root, .On)? } catch { std.tasks.Cancelled {} => "cancelled" }
 }
 
 /// Starts and stops the engine. `root` is the install folder of Docker Desktop.
-pub fn turn_loop(news: std.sync.Channel<dockview.model.News>, turns: std.sync.Channel<dockview.desktop.Turn>, root: str)
-    needs { dockview.docker.Engine, dockview.npipe.Kernel, dockview.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
+pub fn turn_loop(news: std.sync.Channel<hemopod.model.News>, turns: std.sync.Channel<hemopod.desktop.Turn>, root: str)
+    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, hemopod.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
 {
     loop {
         let turn = try { turns.recv()? } catch { std.sync.ChannelClosed {} => return }

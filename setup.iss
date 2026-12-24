@@ -1,6 +1,6 @@
-; [INPUT]: depends on dockview.exe; VCRUNTIME140.dll from the MSVC redistributables; Version and Runtime, given by dev.ps1
+; [INPUT]: depends on hemopod.exe; icon\hemopod.ico; VCRUNTIME140.dll from the MSVC redistributables; Version and Runtime, given by dev.ps1
 ; [OUTPUT]: provides dist\setup.exe
-; [POS]: Inno Setup 6 script of dockview. It installs for one user, without administrator rights. `dev.ps1 setup` compiles it.
+; [POS]: Inno Setup 6 script of hemopod. It installs for one user, without administrator rights. `dev.ps1 setup` compiles it.
 ; [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 #define Run "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -8,11 +8,11 @@
 [Setup]
 ; The id ties updates and the uninstaller to one installation.
 AppId={{6E0B5C1D-3B0A-4B0E-9C55-6C1B7D0F2A84}
-AppName=dockview
+AppName=Hemopod
 AppVersion={#Version}
-AppVerName=dockview {#Version}
-AppPublisher=dockview
-DefaultDirName={localappdata}\Programs\dockview
+AppVerName=Hemopod {#Version}
+AppPublisher=Hemopod
+DefaultDirName={localappdata}\Programs\hemopod
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -23,7 +23,8 @@ OutputBaseFilename=setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\dockview.exe
+SetupIconFile=icon\hemopod.ico
+UninstallDisplayIcon={app}\hemopod.exe
 CloseApplications=yes
 RestartApplications=no
 
@@ -31,15 +32,15 @@ RestartApplications=no
 Name: "login"; Description: "Start the Docker engine when I sign in, without the Docker Desktop window (turn off Docker Desktop's own sign-in start in its settings)"; Flags: unchecked
 
 [Files]
-Source: "dockview.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "hemopod.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Runtime}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\dockview"; Filename: "{app}\dockview.exe"
+Name: "{userprograms}\Hemopod"; Filename: "{app}\hemopod.exe"
 
 [Registry]
-Root: HKCU; Subkey: "{#Run}"; ValueType: string; ValueName: "dockview engine"; ValueData: """{app}\dockview.exe"" --start-engine"; Flags: uninsdeletevalue; Tasks: login
-Root: HKCU; Subkey: "{#Run}"; ValueType: none; ValueName: "dockview engine"; Flags: deletevalue; Tasks: not login
+Root: HKCU; Subkey: "{#Run}"; ValueType: string; ValueName: "hemopod engine"; ValueData: """{app}\hemopod.exe"" --start-engine"; Flags: uninsdeletevalue; Tasks: login
+Root: HKCU; Subkey: "{#Run}"; ValueType: none; ValueName: "hemopod engine"; Flags: deletevalue; Tasks: not login
 
 [Run]
-Filename: "{app}\dockview.exe"; Description: "Open dockview"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\hemopod.exe"; Description: "Open Hemopod"; Flags: nowait postinstall skipifsilent

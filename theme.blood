@@ -1,8 +1,8 @@
-// [INPUT]: depends on ui (Color, Style, Font, motion); dockview.model.Msg
+// [INPUT]: depends on ui (Color, Style, Font, motion); hemopod.model.Msg
 // [OUTPUT]: provides the colours, the springs, Look and look_of(view)
-// [POS]: the one place for the visual values of dockview. Every drawing file reads it.
+// [POS]: the one place for the visual values of hemopod. Every drawing file reads it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.theme
+namespace hemopod.theme
 
 // ----------------------------------------------------------------------------
 // Colours
@@ -62,7 +62,7 @@ priv fn ink(size: f32, face: u8, color: ui.Color) -> ui.Style {
     ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }
 }
 
-pub fn look_of(mut v: ui.View<dockview.model.Msg>) -> Look {
+pub fn look_of(mut v: ui.View<hemopod.model.Msg>) -> Look {
     Look {
         body: v.style(ink(13.0, ui.FACE_REGULAR, text()))
         strong: v.style(ink(13.0, ui.FACE_SEMIBOLD, text()))

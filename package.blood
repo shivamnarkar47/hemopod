@@ -1,7 +1,7 @@
 Package {
-    name: "dockview"
+    name: "hemopod"
     version: "0.1.0"
-    entry: "dockview.main"
+    entry: "hemopod.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -10,8 +10,9 @@ Package {
         symbols: [
             "CreateFileW", "WaitNamedPipeW", "PeekNamedPipe", "ReadFile", "WriteFile", "CloseHandle", "GetLastError",
             "GetSystemTimes", "GlobalMemoryStatusEx", "GetDiskFreeSpaceExW", "GetActiveProcessorCount",
-            "ShellExecuteW", "GetFileAttributesW"
+            "ShellExecuteW", "GetFileAttributesW",
+            "FindWindowExW", "GetWindowThreadProcessId", "GetCurrentThreadId", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "SendMessageW"
         ]
-        windows: Link { libs: ["shell32"] }
+        windows: Link { libs: ["shell32", "user32"] }
     }
 }

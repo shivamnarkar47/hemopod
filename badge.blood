@@ -1,0 +1,51 @@
+// [INPUT]: depends on user32 (FindWindowExW, GetWindowThreadProcessId, LoadImageW, GetSystemMetrics, SendMessageW); kernel32 (GetModuleHandleW, GetCurrentThreadId); icon resource 1, put into the program by icon/embed.ps1
+// [OUTPUT]: provides put_on() -> true when the window has the icon; extern service Desk
+// [POS]: gives the title bar and the taskbar the icon of the program. ui creates its windows without one. main.blood calls it after the window opens.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.badge
+
+/// The class name ui gives its windows.
+priv const CLASS: str = "BloodUiWindowClass"
+priv const ICON_ID: u64 = 1
+priv const IMAGE_ICON: u32 = 1
+priv const SHARED: u32 = 0x8000
+priv const SET_ICON: u32 = 0x80
+/// Window message word and system size of the small and of the large icon.
+priv const SMALL: (u64, i32) = (0, 49)
+priv const LARGE: (u64, i32) = (1, 11)
+
+@target(os: "windows")
+pub shareable extern service Desk {
+    priv fn next_window(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW";
+    priv fn owner(window: u64, process: u64) -> u32 = "GetWindowThreadProcessId";
+    priv fn me() -> u32 = "GetCurrentThreadId";
+    priv fn module(name: u64) -> u64 = "GetModuleHandleW";
+    priv fn size(index: i32) -> i32 = "GetSystemMetrics";
+    priv fn load(module: u64, name: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW";
+    priv fn send(window: u64, message: u32, word: u64, long: u64) -> i64 = "SendMessageW";
+}
+
+/// The window this thread made, or 0.
+priv fn window() -> u64 needs { Desk } {
+    let class = std.sys.utf8_to_utf16_nul(CLASS)
+    let at: u64 = 0
+    loop {
+        at = Desk.next_window(0, at, class.view_of(), 0)
+        if at == 0 { return 0 }
+        if Desk.owner(at, 0) == Desk.me() { return at }
+    }
+}
+
+priv fn set(window: u64, which: (u64, i32)) -> bool needs { Desk } {
+    let (word, index) = which
+    let side = Desk.size(index)
+    let icon = Desk.load(Desk.module(0), ICON_ID, IMAGE_ICON, side, side, SHARED)
+    if icon == 0 { return false }
+    let _ = Desk.send(window, SET_ICON, word, icon)
+    true
+}
+
+pub fn put_on() -> bool needs { Desk } {
+    let w = window()
+    w != 0 && set(w, SMALL) && set(w, LARGE)
+}

@@ -1,8 +1,8 @@
-// [INPUT]: depends on dockview.model (Msg, Pane, Peek, Graph, Series); dockview.theme; dockview.board.lerp; ui.canvas
+// [INPUT]: depends on hemopod.model (Msg, Pane, Peek, Graph, Series); hemopod.theme; hemopod.board.lerp; ui.canvas
 // [OUTPUT]: provides glide, scroller, graph, meter, button, Tone
 // [POS]: the moving parts that home.blood, detail.blood and view.blood share
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.parts
+namespace hemopod.parts
 
 /// One notch of a mouse wheel arrives as 24 points and moves 96.
 priv const WHEEL: f32 = 4.0
@@ -15,17 +15,17 @@ pub fn clamp(x: f32, low: f32, high: f32) -> f32 { std.num.max(low, std.num.min(
 // ----------------------------------------------------------------------------
 
 /// The offset of a pane on its way to `target`, which stops at the end of the content.
-pub fn glide(mut v: ui.View<dockview.model.Msg>, name: str, target: f32, total: f32, h: f32) -> f32 {
-    v.spring(name, clamp(target, 0.0, std.num.max(total - h, 0.0)), dockview.theme.SCROLL)
+pub fn glide(mut v: ui.View<hemopod.model.Msg>, name: str, target: f32, total: f32, h: f32) -> f32 {
+    v.spring(name, clamp(target, 0.0, std.num.max(total - h, 0.0)), hemopod.theme.SCROLL)
 }
 
 /// A pane `h` tall that shows `body`, `total` tall, from offset `y` on. The wheel moves `target`.
 /// `w` is the width of the content. The rest of the pane is a gutter for the thumb.
 /// `from_end` tells that `target` counts from the end of the content.
 pub fn scroller(
-    mut v: ui.View<dockview.model.Msg>, key: str, pane: dockview.model.Pane, from_end: bool,
+    mut v: ui.View<hemopod.model.Msg>, key: str, pane: hemopod.model.Pane, from_end: bool,
     w: f32, h: f32, total: f32, target: f32, y: f32,
-    body: |mut ui.View<dockview.model.Msg>| -> (),
+    body: |mut ui.View<hemopod.model.Msg>| -> (),
 ) {
     let most = std.num.max(total - h, 0.0)
     v.stack(key, ui.Box { h: .Fixed(h) }) { mut v =>
@@ -35,7 +35,7 @@ pub fn scroller(
         }
         if most > 0.0 {
             let size = std.num.max(h * h / total, 32.0)
-            let thumb = v.style(ui.Style { bg: .Some(dockview.theme.pressed()), corners: .Capsule })
+            let thumb = v.style(ui.Style { bg: .Some(hemopod.theme.pressed()), corners: .Capsule })
             v.row("thumb", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: clamp(y / most, 0.0, 1.0) * (h - size), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                 v.rect("bar", ui.Box { w: .Fixed(THUMB_W), h: .Fixed(size), style: thumb })
             }
@@ -59,12 +59,12 @@ pub fn scroller(
 
 /// The newest samples of `s` as a line over a light fill, `max` at the top. A new sample slides in from the right.
 pub fn graph(
-    mut v: ui.View<dockview.model.Msg>, key: str, id: dockview.model.Graph, s: dockview.model.Series,
-    max: f32, w: f32, h: f32, ink: ui.Color, look: Option<dockview.model.Peek>,
+    mut v: ui.View<hemopod.model.Msg>, key: str, id: hemopod.model.Graph, s: hemopod.model.Series,
+    max: f32, w: f32, h: f32, ink: ui.Color, look: Option<hemopod.model.Peek>,
 ) {
-    let shown = dockview.model.HISTORY - 1
+    let shown = hemopod.model.HISTORY - 1
     let step = w / (shown - 1).to_f32()
-    let head = v.spring(key, s.count.to_f32(), dockview.theme.GRAPH)
+    let head = v.spring(key, s.count.to_f32(), hemopod.theme.GRAPH)
     let lag = s.count.to_f32() - head
     let n = s.values.len()
     let peek: Option<u64> = if look is .Some(p) && p.graph == id && p.back < n { .Some(p.back) } else { .None }
@@ -88,7 +88,7 @@ pub fn graph(
             }
             if peek is .Some(back) {
                 let x = w - (back.to_f32() - lag) * step
-                c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, h), ui.canvas.StrokeStyle { width: 1.0, ink: dockview.theme.muted() })
+                c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, h), ui.canvas.StrokeStyle { width: 1.0, ink: hemopod.theme.muted() })
             }
         }
     }
@@ -96,7 +96,7 @@ pub fn graph(
         match e.kind {
             .Move => {
                 let back = clamp((w - e.x) / step + 0.5, 0.0, (shown - 1).to_f32()).to_u64()
-                let next: Option<dockview.model.Peek> = if back < n { .Some(dockview.model.Peek { graph: id, back }) } else { .None }
+                let next: Option<hemopod.model.Peek> = if back < n { .Some(hemopod.model.Peek { graph: id, back }) } else { .None }
                 if next == look { .Take } else { .Send(.Look(next)) }
             }
             .Leave => .Send(.Look(.None))
@@ -106,9 +106,9 @@ pub fn graph(
 }
 
 /// A bar filled to `share`, 0 to 1.
-pub fn meter(mut v: ui.View<dockview.model.Msg>, key: str, share: f32, w: f32, ink: ui.Color) {
+pub fn meter(mut v: ui.View<hemopod.model.Msg>, key: str, share: f32, w: f32, ink: ui.Color) {
     let shown = v.spring(key, clamp(share, 0.0, 1.0), ui.motion.REFLOW)
-    let track = v.style(ui.Style { bg: .Some(dockview.theme.pressed()), corners: .Capsule })
+    let track = v.style(ui.Style { bg: .Some(hemopod.theme.pressed()), corners: .Capsule })
     let fill = v.style(ui.Style { bg: .Some(ink), corners: .Capsule })
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
         v.rect("fill", ui.Box { w: .Fixed(std.num.max(w * shown, 6.0)), h: .Fixed(6.0), style: fill })
@@ -123,17 +123,17 @@ pub fn meter(mut v: ui.View<dockview.model.Msg>, key: str, share: f32, w: f32, i
 pub enum Tone { Plain, Quiet, Danger }
 
 /// A button whose fill fades between its states. `on` false draws it dimmed, and it takes no click.
-pub fn button(mut v: ui.View<dockview.model.Msg>, key: str, label: str, tone: Tone, on: bool, msg: dockview.model.Msg) {
+pub fn button(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, tone: Tone, on: bool, msg: hemopod.model.Msg) {
     let base = match tone {
-        .Plain => dockview.theme.raised()
+        .Plain => hemopod.theme.raised()
         .Quiet => ui.Color.clear()
-        .Danger => dockview.theme.danger_fill()
+        .Danger => hemopod.theme.danger_fill()
     }
-    let hover = if tone == .Danger { ui.Color.over_srgb(base, dockview.theme.text(), 0.12) } else { dockview.theme.pressed() }
+    let hover = if tone == .Danger { ui.Color.over_srgb(base, hemopod.theme.text(), 0.12) } else { hemopod.theme.pressed() }
     let look = v.style(ui.Style {
-        bg: .Some(base), hover_bg: if on { .Some(hover) } else { .None }, pressed_bg: if on { .Some(ui.Color.over_srgb(hover, dockview.theme.text(), 0.08)) } else { .None }
+        bg: .Some(base), hover_bg: if on { .Some(hover) } else { .None }, pressed_bg: if on { .Some(ui.Color.over_srgb(hover, hemopod.theme.text(), 0.08)) } else { .None }
         radius: 8.0, opacity: if on { 1.0 } else { 0.4 }, animate: true, pad: ui.Insets.xy(14.0, 8.0)
-        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(dockview.theme.text())
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(hemopod.theme.text())
     })
     if on {
         v.button_box(key, label, .Hug, .Fixed(34.0), look, msg)

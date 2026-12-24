@@ -1,8 +1,8 @@
 // [INPUT]: depends on std.bytes.Bytes
 // [OUTPUT]: provides Line, lines_of(body, framed), clean(raw), wrap(lines, cols)
-// [POS]: pure log decoding of dockview. docker.blood feeds it reply bytes, view.blood wraps its lines.
+// [POS]: pure log decoding of hemopod. docker.blood feeds it reply bytes, view.blood wraps its lines.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.logs
+namespace hemopod.logs
 
 @derive(Eq, Show)
 pub struct Line {

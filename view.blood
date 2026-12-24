@@ -1,8 +1,8 @@
-// [INPUT]: depends on dockview.home; dockview.detail; dockview.parts; dockview.theme; dockview.board; dockview.model
+// [INPUT]: depends on hemopod.home; hemopod.detail; hemopod.parts; hemopod.theme; hemopod.board; hemopod.model
 // [OUTPUT]: provides draw(state, view), cancel_id()
 // [POS]: puts the window together: the home page, the page of one container that grows from its tile, the question before a stop, and the notice
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.view
+namespace hemopod.view
 
 priv const ASK_W: f32 = 400.0
 /// The keyboard goes only to what shows, so the question starts with a trace of itself.
@@ -16,27 +16,27 @@ pub fn cancel_id() -> ui.Id { ui.key("root").child("ask").child("middle").child(
 // ----------------------------------------------------------------------------
 
 /// `p` runs from 0, the tile, to 1, the whole window.
-priv fn page(s: dockview.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+priv fn page(s: hemopod.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let whole = ui.Rect.new(0.0, 0.0, w, h)
     let lost = ui.Rect.new(w * 0.04, h * 0.04, w * 0.92, h * 0.92)
-    let r = dockview.board.between(match from { .Some(t) => t, .None => lost }, whole, p)
-    let in_view = dockview.parts.clamp((p - 0.2) / 0.5, 0.0, 1.0)
+    let r = hemopod.board.between(match from { .Some(t) => t, .None => lost }, whole, p)
+    let in_view = hemopod.parts.clamp((p - 0.2) / 0.5, 0.0, 1.0)
     let shell = v.style(ui.Style {
-        bg: .Some(ui.Color.mix_srgb(dockview.theme.surface(), dockview.theme.bg(), dockview.parts.clamp(p * 1.4, 0.0, 1.0)))
-        radius: dockview.board.lerp(10.0, 0.0, p), clip_children: true
+        bg: .Some(ui.Color.mix_srgb(hemopod.theme.surface(), hemopod.theme.bg(), hemopod.parts.clamp(p * 1.4, 0.0, 1.0)))
+        radius: hemopod.board.lerp(10.0, 0.0, p), clip_children: true
         opacity: if from is .Some(_) { 1.0 } else { p }
         shadow_blur: 32.0, shadow_dy: 10.0, shadow_alpha: 0.45 * (1.0 - p)
     })
     v.col("page_at", ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         v.stack("shell", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: shell }) { mut v =>
-            if from is .Some(t) && p < 0.25 && dockview.model.picked_row(s) is .Some(i) {
+            if from is .Some(t) && p < 0.25 && hemopod.model.picked_row(s) is .Some(i) {
                 let face = v.style(ui.Style { opacity: 1.0 - p / 0.25 })
-                v.col("face", ui.Box { w: .Fixed(t.w), h: .Fixed(t.h), gap: 5.0, style: face, pad: dockview.home.TILE_PAD }) { mut v =>
-                    dockview.home.tile_face(s, s.rows[i], k, mut v)
+                v.col("face", ui.Box { w: .Fixed(t.w), h: .Fixed(t.h), gap: 5.0, style: face, pad: hemopod.home.TILE_PAD }) { mut v =>
+                    hemopod.home.tile_face(s, s.rows[i], k, mut v)
                 }
             }
             let inside = v.style(ui.Style { opacity: in_view })
-            v.col("inside", ui.Box { w: .Fixed(w), h: .Fixed(h), style: inside }) { mut v => dockview.detail.draw(s, k, w, h, mut v) }
+            v.col("inside", ui.Box { w: .Fixed(w), h: .Fixed(h), style: inside }) { mut v => hemopod.detail.draw(s, k, w, h, mut v) }
         }
     }
 }
@@ -45,9 +45,9 @@ priv fn page(s: dockview.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: 
 // The question before a stop or a restart
 // ----------------------------------------------------------------------------
 
-priv fn ask(s: dockview.model.State, a: f32, w: f32, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
-    let scrim = v.style(ui.Style { overlay: true, blocks_input: s.asking, bg: .Some(ui.Color.from_rgb(0x05070a, 0.6 * dockview.parts.clamp(a, 0.0, 1.0))) })
-    let up = dockview.model.running(s)
+priv fn ask(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: s.asking, bg: .Some(ui.Color.from_rgb(0x05070a, 0.6 * hemopod.parts.clamp(a, 0.0, 1.0))) })
+    let up = hemopod.model.running(s)
     let (verb, whom, what) = match s.ask {
         .Box(.Restart) => ("Restart", s.picked_name.clone(), "It is unavailable until it is up again. The other containers keep running.")
         .Box(_) => ("Stop", s.picked_name.clone(), "It stays stopped until you start it again. The other containers keep running.")
@@ -60,8 +60,8 @@ priv fn ask(s: dockview.model.State, a: f32, w: f32, h: f32, k: dockview.theme.L
         let rise = (1.0 - a) * 18.0
         v.row("middle", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: std.num.max(h * 0.32 + rise, 0.0), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
             let panel = v.style(ui.Style {
-                overlay: true, blocks_input: s.asking, bg: .Some(dockview.theme.raised()), border_w: 1.0, border: .Some(dockview.theme.line())
-                radius: 14.0, pad: ui.Insets.all(22.0), opacity: dockview.parts.clamp(a, SEEN, 1.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5
+                overlay: true, blocks_input: s.asking, bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(hemopod.theme.line())
+                radius: 14.0, pad: ui.Insets.all(22.0), opacity: hemopod.parts.clamp(a, SEEN, 1.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5
             })
             v.col("panel", ui.Box { w: .Fixed(ASK_W), gap: 8.0, style: panel }) { mut v =>
                 v.describe_dialog()
@@ -70,8 +70,8 @@ priv fn ask(s: dockview.model.State, a: f32, w: f32, h: f32, k: dockview.theme.L
                 v.text_box("what", what, .Fill, .Hug, k.muted)
                 v.spacer("s", .Fill, .Fixed(8.0))
                 v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-                    dockview.parts.button(mut v, "cancel", "Cancel", .Quiet, true, .Cancel)
-                    dockview.parts.button(mut v, "yes", verb, .Danger, true, .Confirm)
+                    hemopod.parts.button(mut v, "cancel", "Cancel", .Quiet, true, .Cancel)
+                    hemopod.parts.button(mut v, "yes", verb, .Danger, true, .Confirm)
                 }
             }
         }
@@ -82,34 +82,34 @@ priv fn ask(s: dockview.model.State, a: f32, w: f32, h: f32, k: dockview.theme.L
 // Window
 // ----------------------------------------------------------------------------
 
-priv fn notice(s: dockview.model.State, a: f32, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+priv fn notice(s: hemopod.model.State, a: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let bar = v.style(ui.Style {
-        bg: .Some(dockview.theme.raised()), border_w: 1.0, border: .Some(dockview.theme.line()), radius: 10.0, opacity: dockview.parts.clamp(a, 0.0, 1.0)
+        bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: 10.0, opacity: hemopod.parts.clamp(a, 0.0, 1.0)
         pad: ui.Insets { left: 16.0, top: 6.0, right: 6.0, bottom: 6.0, specified: true }, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4
     })
     v.row("notice_at", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: h - 24.0 - 46.0 * a, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         v.row("notice", ui.Box { w: .Hug, align: .Center, gap: 12.0, style: bar }) { mut v =>
             v.text("text", s.notice, k.body)
-            dockview.parts.button(mut v, "dismiss", "Dismiss", .Quiet, true, .Dismiss)
+            hemopod.parts.button(mut v, "dismiss", "Dismiss", .Quiet, true, .Dismiss)
         }
     }
 }
 
-pub fn draw(s: dockview.model.State, mut v: ui.View<dockview.model.Msg>) {
-    let k = dockview.theme.look_of(mut v)
+pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
+    let k = hemopod.theme.look_of(mut v)
     let w = v.width()
     let h = v.height()
-    let p = v.spring("page", if s.open { 1.0 } else { 0.0 }, dockview.theme.PAGE)
-    let a = v.spring("ask", if s.asking { 1.0 } else { 0.0 }, dockview.theme.ASK)
-    let n = v.spring("notice", if s.noticed { 1.0 } else { 0.0 }, dockview.theme.ASK)
-    let plan = dockview.home.plan(s, w, h, mut v)
-    let root = v.style(ui.Style { bg: .Some(dockview.theme.bg()) })
+    let p = v.spring("page", if s.open { 1.0 } else { 0.0 }, hemopod.theme.PAGE)
+    let a = v.spring("ask", if s.asking { 1.0 } else { 0.0 }, hemopod.theme.ASK)
+    let n = v.spring("notice", if s.noticed { 1.0 } else { 0.0 }, hemopod.theme.ASK)
+    let plan = hemopod.home.plan(s, w, h, mut v)
+    let root = v.style(ui.Style { bg: .Some(hemopod.theme.bg()) })
     v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        if p < 1.0 { dockview.home.draw(s, plan, p > 0.0, k, mut v) }
+        if p < 1.0 { hemopod.home.draw(s, plan, p > 0.0, k, mut v) }
         if p > 0.0 {
             let dim = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x05070a, 0.5 * p)) })
             v.rect("dim", ui.Box { h: .Fill, style: dim })
-            page(s, p, dockview.home.spot(s, plan), w, h, k, mut v)
+            page(s, p, hemopod.home.spot(s, plan), w, h, k, mut v)
         }
         if n > 0.0 { notice(s, n, h, k, mut v) }
         if s.asking || a > 0.0 { ask(s, a, w, h, k, mut v) }

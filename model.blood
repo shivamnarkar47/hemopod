@@ -1,8 +1,8 @@
-// [INPUT]: depends on dockview.docker (Container, Act); dockview.desktop.Turn; dockview.host.Reading; dockview.logs.Line
+// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line
 // [OUTPUT]: provides HISTORY, SAMPLE_S, State, Ask, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), groups(rows), can(state, act), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
-// [POS]: view state of dockview and every rule that changes it. No I/O: work for the background goes to State.jobs.
+// [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.model
+namespace hemopod.model
 
 /// Samples a graph keeps. One more than it shows, so that the oldest slides out of view.
 pub const HISTORY: u64 = 61
@@ -35,9 +35,9 @@ pub enum Msg {
     /// Goes back to all containers.
     Close
     /// Starts the engine. A stop asks first.
-    Engine(dockview.desktop.Turn)
+    Engine(hemopod.desktop.Turn)
     /// Starts the open container. Stop and restart ask first.
-    Do(dockview.docker.Act)
+    Do(hemopod.docker.Act)
     Confirm
     Cancel
     /// Shows or hides the stopped containers of the project whose `key_of` this is.
@@ -57,17 +57,17 @@ pub struct Usage {
 
 /// What a background task found out.
 pub enum News {
-    Listed(Vec<dockview.docker.Container>)
+    Listed(Vec<hemopod.docker.Container>)
     ListFailed { why: str, offline: bool }
-    Logged { id: str, lines: Vec<dockview.logs.Line> }
+    Logged { id: str, lines: Vec<hemopod.logs.Line> }
     LogFailed { id: str, why: str }
     /// `why` is "" when the action worked.
-    Acted { id: str, name: str, act: dockview.docker.Act, why: str }
+    Acted { id: str, name: str, act: hemopod.docker.Act, why: str }
     /// The engine reached the wanted state, or `why` it did not.
-    Turned { turn: dockview.desktop.Turn, why: str }
+    Turned { turn: hemopod.desktop.Turn, why: str }
     Measured(Vec<Usage>)
     /// This PC now, and the processor share since the reading before.
-    Sampled { cpu: f32, pc: dockview.host.Reading }
+    Sampled { cpu: f32, pc: hemopod.host.Reading }
 }
 
 /// What a background task has to do.
@@ -75,8 +75,8 @@ pub enum Job {
     Poll
     /// Reads the log of this container until the next Watch. "" reads none.
     Watch(str)
-    Act { id: str, name: str, act: dockview.docker.Act }
-    Engine(dockview.desktop.Turn)
+    Act { id: str, name: str, act: hemopod.docker.Act }
+    Engine(hemopod.desktop.Turn)
     /// Measures these containers until the next Measure.
     Measure(Vec<str>)
 }
@@ -84,13 +84,13 @@ pub enum Job {
 /// What waits for a yes.
 @derive(Copy, Eq)
 pub enum Ask {
-    Box(dockview.docker.Act)
+    Box(hemopod.docker.Act)
     EngineOff
 }
 
 pub struct Busy {
     pub id: str
-    pub act: dockview.docker.Act
+    pub act: hemopod.docker.Act
 }
 
 /// The newest `HISTORY` values, oldest first, and how many ever came.
@@ -123,7 +123,7 @@ pub struct Group {
 }
 
 pub struct State {
-    pub rows: Vec<dockview.docker.Container> = []
+    pub rows: Vec<hemopod.docker.Container> = []
     pub groups: Vec<Group> = []
     /// The engine answered at least once since it was last offline.
     pub loaded: bool = false
@@ -134,24 +134,24 @@ pub struct State {
     pub open: bool = false
     pub picked: str = ""
     pub picked_name: str = ""
-    pub lines: Vec<dockview.logs.Line> = []
+    pub lines: Vec<hemopod.logs.Line> = []
     pub log_loaded: bool = false
     pub log_trouble: str = ""
 
     /// True while the question about `ask` is up.
     pub asking: bool = false
     pub ask: Ask = .EngineOff
-    /// dockview can start and stop the engine it reads.
+    /// hemopod can start and stop the engine it reads.
     pub local: bool = false
     /// The engine is on its way to this state.
-    pub turning: Option<dockview.desktop.Turn> = .None
+    pub turning: Option<hemopod.desktop.Turn> = .None
     pub busy: Vec<Busy> = []
     /// The result of the newest failed action or a lost container, or "". It stays readable while it leaves.
     pub notice: str = ""
     pub noticed: bool = false
 
     pub gauges: Vec<Gauge> = []
-    pub pc: dockview.host.Reading = dockview.host.Reading {}
+    pub pc: hemopod.host.Reading = hemopod.host.Reading {}
     pub pc_cpu: Series = Series {}
     pub pc_memory: Series = Series {}
 
@@ -174,11 +174,11 @@ pub struct State {
 /// A copyable stand-in for a container id or project, so that a click names its target and not a row number.
 pub fn key_of(id: str) -> u64 { std.hash.fnv1a(id) }
 
-pub fn is_up(c: dockview.docker.Container) -> bool {
+pub fn is_up(c: hemopod.docker.Container) -> bool {
     c.state == "running" || c.state == "restarting" || c.state == "paused"
 }
 
-pub fn busy_with(s: State, id: str) -> Option<dockview.docker.Act> {
+pub fn busy_with(s: State, id: str) -> Option<hemopod.docker.Act> {
     for b in s.busy { if b.id == id { return .Some(b.act) } }
     .None
 }
@@ -195,7 +195,7 @@ pub fn gauge_of(s: State, id: str) -> Option<u64> {
 }
 
 /// True when `act` makes sense for the open container now.
-pub fn can(s: State, act: dockview.docker.Act) -> bool {
+pub fn can(s: State, act: hemopod.docker.Act) -> bool {
     if !s.open { return false }
     let .Some(i) = picked_row(s) else { return false }
     if !s.trouble.is_empty() || s.turning.is_some() || busy_with(s, s.picked).is_some() { return false }
@@ -208,7 +208,7 @@ pub fn can(s: State, act: dockview.docker.Act) -> bool {
 }
 
 /// True when the engine can be sent to `turn` now.
-pub fn can_turn(s: State, turn: dockview.desktop.Turn) -> bool {
+pub fn can_turn(s: State, turn: hemopod.desktop.Turn) -> bool {
     s.local && s.turning.is_none() && s.loaded == (turn == .Off)
 }
 
@@ -226,14 +226,14 @@ priv fn allows(s: State, ask: Ask) -> bool {
     }
 }
 
-priv fn turn_to(mut s: State, turn: dockview.desktop.Turn) {
+priv fn turn_to(mut s: State, turn: hemopod.desktop.Turn) {
     s.noticed = false
     s.turning = .Some(turn)
     s.jobs.push(.Engine(turn))
 }
 
 /// `rows` by project. Projects with a running container come first, and "standalone" ends its half.
-pub fn groups(rows: Vec<dockview.docker.Container>) -> Vec<Group> {
+pub fn groups(rows: Vec<hemopod.docker.Container>) -> Vec<Group> {
     let all: Vec<Group> = []
     for i in 0..rows.len() {
         if i == 0 || rows[i].project != rows[i - 1].project {
@@ -282,7 +282,7 @@ priv fn tell(mut s: State, move text: str) {
     s.noticed = true
 }
 
-priv fn perform(mut s: State, act: dockview.docker.Act) {
+priv fn perform(mut s: State, act: hemopod.docker.Act) {
     let id = s.picked.clone()
     s.noticed = false
     s.busy.push(Busy { id: id.clone(), act })

@@ -1,8 +1,8 @@
-// [INPUT]: depends on shell32 (ShellExecuteW); kernel32 (GetFileAttributesW); dockview.docker (Engine, reply_of); std.json; std.sys.utf8_to_utf16_nul
+// [INPUT]: depends on shell32 (ShellExecuteW); kernel32 (GetFileAttributesW); hemopod.docker (Engine, reply_of); std.json; std.sys.utf8_to_utf16_nul
 // [OUTPUT]: provides launch(root, turn) -> why it failed or "", complaint(), QUESTIONS, Turn, extern service Shell
 // [POS]: starts and stops the engine of Docker Desktop without its window. work.blood calls it and watches the engine for the result.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.desktop
+namespace hemopod.desktop
 
 @derive(Copy, Eq, Show)
 pub enum Turn { On, Off }
@@ -27,7 +27,7 @@ pub fn command(turn: Turn) -> (str, str) {
     }
 }
 
-/// Starts the program for `turn` and returns at once. The program outlives dockview.
+/// Starts the program for `turn` and returns at once. The program outlives hemopod.
 pub fn launch(root: str, turn: Turn) -> str needs { Shell } {
     let (program, args) = command(turn)
     let file = std.sys.utf8_to_utf16_nul("${root}\\${program}")
@@ -59,16 +59,16 @@ priv struct Question {
 
 /// Answers the group question. Any other question comes back as text for the user, and "" means there is none.
 /// The layer of Engine must lead to `QUESTIONS`.
-pub fn complaint() -> str needs { dockview.docker.Engine } fails { dockview.docker.Error } {
-    let raw = try { dockview.docker.Engine.call("GET", "/error", "", dockview.docker.SHORT_LIMIT)? } catch {
-        dockview.docker.Error.Offline => { return "" }
+pub fn complaint() -> str needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    let raw = try { hemopod.docker.Engine.call("GET", "/error", "", hemopod.docker.SHORT_LIMIT)? } catch {
+        hemopod.docker.Error.Offline => { return "" }
         e => fail e
     }
-    let body = dockview.docker.reply_of(raw)?.body.into_str_lossy()
+    let body = hemopod.docker.reply_of(raw)?.body.into_str_lossy()
     let q = try { std.json.decode<Question>(body)? } catch {
         std.json.Bad { expected, found, .. } => fail .Reply("startup question: wants ${expected}, found ${found}")
     }
     if q.title != GROUP_CHECK { return "${q.title}. ${q.message.lines()[0]}" }
-    let _ = dockview.docker.reply_of(dockview.docker.Engine.call("POST", "/action", CONTINUE, dockview.docker.SHORT_LIMIT)?)?
+    let _ = hemopod.docker.reply_of(hemopod.docker.Engine.call("POST", "/action", CONTINUE, hemopod.docker.SHORT_LIMIT)?)?
     ""
 }

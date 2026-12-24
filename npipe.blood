@@ -1,8 +1,8 @@
 // [INPUT]: depends on kernel32 (CreateFileW, WaitNamedPipeW, PeekNamedPipe, ReadFile, WriteFile, CloseHandle, GetLastError); std.sys.utf8_to_utf16_nul, std.sys.win_error_to_io; std.sys.Clock; std.tasks.sleep
 // [OUTPUT]: provides exchange(pipe, request, limit) -> reply bytes over one Windows named pipe connection, Limit, TooLarge, TimedOut
-// [POS]: transport leaf of dockview. docker.blood calls it. It knows bytes, not HTTP or Docker.
+// [POS]: transport leaf of hemopod. docker.blood calls it. It knows bytes, not HTTP or Docker.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.npipe
+namespace hemopod.npipe
 
 // ----------------------------------------------------------------------------
 // Win32 ABI

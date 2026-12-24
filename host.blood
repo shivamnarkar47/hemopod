@@ -2,7 +2,7 @@
 // [OUTPUT]: provides read(drive) -> Reading, cpu_share(before, after), extern service Kernel
 // [POS]: reads this PC's processor, memory and disk. work.blood samples it. It knows nothing of Docker.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.host
+namespace hemopod.host
 
 // ----------------------------------------------------------------------------
 // Win32 ABI

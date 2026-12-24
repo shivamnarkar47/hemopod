@@ -1,15 +1,15 @@
-// [INPUT]: depends on dockview.docker
+// [INPUT]: depends on hemopod.docker
 // [OUTPUT]: provides tests of reply parsing, ordering and failure mapping without an engine
 // [POS]: test sibling of docker.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.docker_tests
+namespace hemopod.docker_tests
 
 const OK: str = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
 
 test "list orders by project then name and tolerates unknown keys" {
     let body = r#"[{"Id":"b","Names":["/web"],"Image":"nginx","State":"running","Status":"Up 2 hours","Ports":[{"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},{"PrivatePort":443,"Type":"tcp"}],"Labels":{"com.docker.compose.project":"shop"},"SizeRw":1},{"Id":"a","Names":["/db"],"Image":"postgres","State":"exited","Status":"Exited (0)","Ports":[],"Labels":{"com.docker.compose.project":"shop"}},{"Id":"c","Names":[],"Image":"x","State":"created","Status":"Created","Ports":[],"Labels":{}}]"#
-    provide { dockview.docker.Engine.Canned("${OK}${body}") } {
-        let all = dockview.docker.list()?
+    provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+        let all = hemopod.docker.list()?
         assert all.len() == 3
         assert all[0].name == "db"
         assert all[1].name == "web"
@@ -20,9 +20,9 @@ test "list orders by project then name and tolerates unknown keys" {
 }
 
 test "an engine error keeps its status and message" {
-    provide { dockview.docker.Engine.Canned("HTTP/1.0 500 Internal Server Error\r\n\r\n{\"message\":\"boom\"}") } {
-        let got = try { dockview.docker.list()?; "listed" } catch {
-            dockview.docker.Error.Status { code, body } => "${code} ${body}"
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 500 Internal Server Error\r\n\r\n{\"message\":\"boom\"}") } {
+        let got = try { hemopod.docker.list()?; "listed" } catch {
+            hemopod.docker.Error.Status { code, body } => "${code} ${body}"
             e => "$e"
         }
         assert got == "500 {\"message\":\"boom\"}"
@@ -30,9 +30,9 @@ test "an engine error keeps its status and message" {
 }
 
 test "a truncated reply is refused" {
-    provide { dockview.docker.Engine.Canned("HTTP/1.0 200 OK\r\nConte") } {
-        let got = try { dockview.docker.list()?; "listed" } catch {
-            dockview.docker.Error.Reply(_) => "refused"
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 200 OK\r\nConte") } {
+        let got = try { hemopod.docker.list()?; "listed" } catch {
+            hemopod.docker.Error.Reply(_) => "refused"
             e => "$e"
         }
         assert got == "refused"
@@ -41,8 +41,8 @@ test "a truncated reply is refused" {
 
 test "null names, ports and labels read as empty" {
     let body = r#"[{"Id":"abc","Names":null,"Image":"x","State":"exited","Status":"Exited (0)","Ports":null,"Labels":null}]"#
-    provide { dockview.docker.Engine.Canned("${OK}${body}") } {
-        let all = dockview.docker.list()?
+    provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+        let all = hemopod.docker.list()?
         assert all[0].name == "abc"
         assert all[0].project == "standalone"
         assert all[0].ports.len() == 0
@@ -51,8 +51,8 @@ test "null names, ports and labels read as empty" {
 
 test "ports come out in one order whatever order the engine sends" {
     let body = r#"[{"Id":"a","Names":["/x"],"Image":"x","State":"running","Status":"Up","Labels":null,"Ports":[{"PrivatePort":9001,"PublicPort":9004,"Type":"tcp"},{"PrivatePort":9000,"PublicPort":9003,"Type":"tcp"}]},{"Id":"b","Names":["/y"],"Image":"x","State":"running","Status":"Up","Labels":null,"Ports":[{"PrivatePort":9000,"PublicPort":9003,"Type":"tcp"},{"PrivatePort":9001,"PublicPort":9004,"Type":"tcp"}]}]"#
-    provide { dockview.docker.Engine.Canned("${OK}${body}") } {
-        let all = dockview.docker.list()?
+    provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+        let all = hemopod.docker.list()?
         assert all[0].ports[0].outside == 9003
         assert all[0].ports[1].outside == 9004
         assert all[0].ports == all[1].ports
@@ -60,48 +60,48 @@ test "ports come out in one order whatever order the engine sends" {
 }
 
 test "a body shorter than its promised length is refused" {
-    provide { dockview.docker.Engine.Canned("HTTP/1.0 200 OK\r\ncontent-LENGTH: 10\r\n\r\n[]") } {
-        let got = try { dockview.docker.list()?; "listed" } catch { e => e.words() }
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 200 OK\r\ncontent-LENGTH: 10\r\n\r\n[]") } {
+        let got = try { hemopod.docker.list()?; "listed" } catch { e => e.words() }
         assert got.contains("cut short at 2 of 10")
     }
 }
 
 test "an action on a container already in the wanted state succeeds" {
-    provide { dockview.docker.Engine.Canned("HTTP/1.0 304 Not Modified\r\n\r\n") } { dockview.docker.act("a", .Stop)? }
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 304 Not Modified\r\n\r\n") } { hemopod.docker.act("a", .Stop)? }
 }
 
 test "the engine's own message reaches the user" {
-    let e = dockview.docker.Error.Status { code: 409, body: "{\"message\":\"name in use\"}" }
+    let e = hemopod.docker.Error.Status { code: 409, body: "{\"message\":\"name in use\"}" }
     assert e.words() == "name in use"
-    assert dockview.docker.Error.Status { code: 502, body: "<html>" }.words().contains("502")
+    assert hemopod.docker.Error.Status { code: 502, body: "<html>" }.words().contains("502")
 }
 
 test "DOCKER_HOST selects a named pipe and nothing else" {
-    assert dockview.docker.pipe_of(.None)? == dockview.docker.PIPE
-    assert dockview.docker.pipe_of(.Some("npipe:////./pipe/other"))? == r"\\.\pipe\other"
-    let refused = try { dockview.docker.pipe_of(.Some("tcp://1.2.3.4:2375"))? } catch { e => e.words() }
+    assert hemopod.docker.pipe_of(.None)? == hemopod.docker.PIPE
+    assert hemopod.docker.pipe_of(.Some("npipe:////./pipe/other"))? == r"\\.\pipe\other"
+    let refused = try { hemopod.docker.pipe_of(.Some("tcp://1.2.3.4:2375"))? } catch { e => e.words() }
     assert refused.contains("reads only npipe")
 }
 
 test "a measurement leaves out the file cache the kernel can drop" {
     let body = r#"{"cpu_stats":{"cpu_usage":{"total_usage":500},"system_cpu_usage":9000,"online_cpus":14},"memory_stats":{"usage":1000,"stats":{"inactive_file":300,"anon":5}},"networks":{}}"#
-    provide { dockview.docker.Engine.Canned("${OK}${body}") } {
-        let m = dockview.docker.meter("a")?
+    provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+        let m = hemopod.docker.meter("a")?
         assert m.used == 500 && m.engine == 9000 && m.cpus == 14 && m.memory == 700
     }
 }
 
 test "a container that stopped before its turn measures as nothing" {
-    provide { dockview.docker.Engine.Canned("${OK}{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":0}},\"memory_stats\":{}}") } {
-        let m = dockview.docker.meter("a")?
+    provide { hemopod.docker.Engine.Canned("${OK}{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":0}},\"memory_stats\":{}}") } {
+        let m = hemopod.docker.meter("a")?
         assert m.used == 0 && m.memory == 0
     }
 }
 
 test "processor use is a share of all processors of the engine" {
-    let a = dockview.docker.Meter { used: 100, engine: 1000, cpus: 14, memory: 0 }
-    let b = dockview.docker.Meter { used: 200, engine: 2400, cpus: 14, memory: 0 }
-    assert (dockview.docker.cores_between(a, b) - 1.0).abs() < 0.001
+    let a = hemopod.docker.Meter { used: 100, engine: 1000, cpus: 14, memory: 0 }
+    let b = hemopod.docker.Meter { used: 200, engine: 2400, cpus: 14, memory: 0 }
+    assert (hemopod.docker.cores_between(a, b) - 1.0).abs() < 0.001
     // Restarted, or read twice in the same instant.
-    assert dockview.docker.cores_between(b, a) == 0.0 && dockview.docker.cores_between(a, a) == 0.0
+    assert hemopod.docker.cores_between(b, a) == 0.0 && hemopod.docker.cores_between(a, a) == 0.0
 }

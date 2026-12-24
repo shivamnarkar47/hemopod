@@ -1,35 +1,35 @@
-// [INPUT]: depends on dockview.words; dockview.host.cpu_share
+// [INPUT]: depends on hemopod.words; hemopod.host.cpu_share
 // [OUTPUT]: provides tests of figures, names and the processor share
 // [POS]: test sibling of words.blood and host.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.words_tests
+namespace hemopod.words_tests
 
 test "a name loses its project and the number of its only copy" {
-    assert dockview.words.short_name("shop-db-1", "shop") == "db"
-    assert dockview.words.short_name("shop_db_1", "shop") == "db"
-    assert dockview.words.short_name("shop-db-2", "shop") == "db-2"
-    assert dockview.words.short_name("shop-db-11", "shop") == "db-11"
-    assert dockview.words.short_name("geoai-redis", "orchestrator") == "geoai-redis"
-    assert dockview.words.short_name("shopping", "shop") == "shopping"
-    assert dockview.words.short_name("shop", "shop") == "shop"
-    assert dockview.words.short_name("shop-", "shop") == "shop-"
+    assert hemopod.words.short_name("shop-db-1", "shop") == "db"
+    assert hemopod.words.short_name("shop_db_1", "shop") == "db"
+    assert hemopod.words.short_name("shop-db-2", "shop") == "db-2"
+    assert hemopod.words.short_name("shop-db-11", "shop") == "db-11"
+    assert hemopod.words.short_name("geoai-redis", "orchestrator") == "geoai-redis"
+    assert hemopod.words.short_name("shopping", "shop") == "shopping"
+    assert hemopod.words.short_name("shop", "shop") == "shop"
+    assert hemopod.words.short_name("shop-", "shop") == "shop-"
 }
 
 test "figures keep one decimal while they are small" {
-    assert dockview.words.percent(0.0) == "0.0%"
-    assert dockview.words.percent(0.0423) == "4.2%"
-    assert dockview.words.percent(0.0999) == "10%"
-    assert dockview.words.percent(1.0) == "100%"
-    assert dockview.words.size(0) == "0 MB"
-    assert dockview.words.size(191_889_408) == "183 MB"
-    assert dockview.words.size(1_073_741_824) == "1.0 GB"
-    assert dockview.words.size(1_022_907_375_616) == "953 GB"
+    assert hemopod.words.percent(0.0) == "0.0%"
+    assert hemopod.words.percent(0.0423) == "4.2%"
+    assert hemopod.words.percent(0.0999) == "10%"
+    assert hemopod.words.percent(1.0) == "100%"
+    assert hemopod.words.size(0) == "0 MB"
+    assert hemopod.words.size(191_889_408) == "183 MB"
+    assert hemopod.words.size(1_073_741_824) == "1.0 GB"
+    assert hemopod.words.size(1_022_907_375_616) == "953 GB"
 }
 
 test "processor share survives a counter that stands still or runs backwards" {
-    let a = dockview.host.Reading { idle: 100, spent: 200 }
-    assert dockview.host.cpu_share(a, dockview.host.Reading { idle: 175, spent: 300 }) == 0.25
-    assert dockview.host.cpu_share(a, a) == 0.0
-    assert dockview.host.cpu_share(a, dockview.host.Reading { idle: 0, spent: 0 }) == 0.0
-    assert dockview.host.cpu_share(a, dockview.host.Reading { idle: 400, spent: 300 }) == 0.0
+    let a = hemopod.host.Reading { idle: 100, spent: 200 }
+    assert hemopod.host.cpu_share(a, hemopod.host.Reading { idle: 175, spent: 300 }) == 0.25
+    assert hemopod.host.cpu_share(a, a) == 0.0
+    assert hemopod.host.cpu_share(a, hemopod.host.Reading { idle: 0, spent: 0 }) == 0.0
+    assert hemopod.host.cpu_share(a, hemopod.host.Reading { idle: 400, spent: 300 }) == 0.0
 }

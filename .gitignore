@@ -6,5 +6,4 @@
 *.exp
 *.o
 *.obj
-/dockview
 dist/

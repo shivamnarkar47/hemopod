@@ -25,7 +25,7 @@ const cases = {
     assert.equal(r.out, 'shop\tshop-db\trunning\nshop\tshop-job\texited\nshop\tshop-web\trunning\nstandalone\tlonely\texited\n');
   },
   async 'no pipe means the engine is not running'() {
-    const r = await probe('npipe:////./pipe/dockview_nobody_here');
+    const r = await probe('npipe:////./pipe/hemopod_nobody_here');
     assert.equal(r.code, 1);
     assert.match(r.err, /engine is not running/);
   },
@@ -105,7 +105,7 @@ const cases = {
     assert.deepEqual(e.state.answers, []);
   },
   async 'no question reads as nothing'() {
-    assert.equal((await probe('npipe:////./pipe/dockview_nobody_here', 'question')).out, '\n');
+    assert.equal((await probe('npipe:////./pipe/hemopod_nobody_here', 'question')).out, '\n');
   },
   async 'twenty clients at once all get the list'(e) {
     const all = await Promise.all(Array.from({ length: 20 }, () => probe(e.host)));
@@ -114,7 +114,7 @@ const cases = {
 };
 
 const results = await Promise.all(Object.entries(cases).map(async ([name, run], i) => {
-  const e = await startEngine(`dockview_e2e_${process.pid}_${i}`);
+  const e = await startEngine(`hemopod_e2e_${process.pid}_${i}`);
   try { await run(e); return [name, null]; } catch (err) { return [name, err]; } finally { await e.stop(); }
 }));
 for (const [name, err] of results) console.log(err ? `FAIL ${name}\n     ${err.message}` : `ok   ${name}`);

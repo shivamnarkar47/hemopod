@@ -1,8 +1,8 @@
-// [INPUT]: depends on dockview.npipe.exchange; dockview.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
+// [INPUT]: depends on hemopod.npipe.exchange; hemopod.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
 // [OUTPUT]: provides service Engine (call), layers Engine.Pipe and Engine.Canned, Container, Port, Act, Error, Meter, pipe_of(), list(), awake(), act(), tail(), meter(), cores_between()
-// [POS]: Docker Engine API client of dockview. work.blood calls it from background tasks. It draws nothing.
+// [POS]: Docker Engine API client of hemopod. work.blood calls it from background tasks. It draws nothing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.docker
+namespace hemopod.docker
 
 // ----------------------------------------------------------------------------
 // Transport service: live pipe, or canned bytes in tests
@@ -10,13 +10,13 @@ namespace dockview.docker
 
 pub const PIPE: str = r"\\.\pipe\docker_engine"
 
-priv const LIST_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 33_554_432, ms: 10_000 }
+priv const LIST_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 33_554_432, ms: 10_000 }
 /// A question about the engine itself. It is answered at once or not at all.
-pub const SHORT_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 1_048_576, ms: 2_000 }
-priv const LOG_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 8_388_608, ms: 10_000 }
-priv const METER_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 1_048_576, ms: 5_000 }
+pub const SHORT_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 1_048_576, ms: 2_000 }
+priv const LOG_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 8_388_608, ms: 10_000 }
+priv const METER_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 1_048_576, ms: 5_000 }
 /// A container may take its whole stop grace period before the engine answers.
-priv const ACT_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 1_048_576, ms: 120_000 }
+priv const ACT_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 1_048_576, ms: 120_000 }
 
 @derive(Show)
 pub enum Error {
@@ -60,7 +60,7 @@ priv struct Fault { message: str }
 
 pub shareable service Engine {
     /// The raw HTTP reply to `method path`. `body` is JSON or "".
-    fn call(method: str, path: str, body: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes from {} fails { Error };
+    fn call(method: str, path: str, body: str, limit: hemopod.npipe.Limit) -> std.bytes.Bytes from {} fails { Error };
 }
 
 /// HTTP/1.0 makes the engine close the connection after an unchunked body, so end of stream ends the reply.
@@ -69,23 +69,23 @@ priv fn request_for(method: str, path: str, body: str) -> str {
     "${method} ${path} HTTP/1.0\r\nHost: docker\r\n${kind}Content-Length: ${body.len()}\r\n\r\n${body}"
 }
 
-pub layer Engine.Pipe(move pipe: str): Engine needs { dockview.npipe.Kernel, std.sys.Clock, std.tasks.Tasks } {
-    fn call(method: str, path: str, body: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes fails { Error } {
+pub layer Engine.Pipe(move pipe: str): Engine needs { hemopod.npipe.Kernel, std.sys.Clock, std.tasks.Tasks } {
+    fn call(method: str, path: str, body: str, limit: hemopod.npipe.Limit) -> std.bytes.Bytes fails { Error } {
         let req = std.bytes.of_str(request_for(method, path, body))
         try {
-            dockview.npipe.exchange(pipe, req, limit)?
+            hemopod.npipe.exchange(pipe, req, limit)?
         } catch {
             std.sys.IoError { kind: .NotFound, .. } => fail .Offline
             std.sys.IoError { kind, .. } => fail .Io("${kind}")
-            dockview.npipe.TooLarge { max } => fail .Large(max)
-            dockview.npipe.TimedOut { ms } => fail .Slow(ms)
+            hemopod.npipe.TooLarge { max } => fail .Large(max)
+            hemopod.npipe.TimedOut { ms } => fail .Slow(ms)
             std.tasks.Cancelled {} => fail .Cancelled
         }
     }
 }
 
 pub layer Engine.Canned(move reply: str): Engine {
-    fn call(method: str, path: str, body: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes fails { Error } {
+    fn call(method: str, path: str, body: str, limit: hemopod.npipe.Limit) -> std.bytes.Bytes fails { Error } {
         let _ = (method.len(), path.len(), body.len(), limit)
         let b = std.bytes.Bytes.new()
         b.push_str(reply)
@@ -97,7 +97,7 @@ pub layer Engine.Canned(move reply: str): Engine {
 pub fn pipe_of(host: Option<str>) -> str fails { Error } {
     let text = host.clone() ?? ""
     if text.is_empty() { return PIPE.clone() }
-    if !text.starts_with("npipe:////./pipe/") { fail .Reply("DOCKER_HOST is ${text}, and dockview reads only npipe:////./pipe/NAME") }
+    if !text.starts_with("npipe:////./pipe/") { fail .Reply("DOCKER_HOST is ${text}, and hemopod reads only npipe:////./pipe/NAME") }
     let path = text[8..text.len()].clone()
     path.replace("/", "\\").clone()
 }
@@ -329,13 +329,13 @@ pub fn act(id: str, a: Act) needs { Engine } fails { Error } {
     let _ = reply_of(Engine.call("POST", "/containers/${id}/${a.word()}", "", ACT_LIMIT)?)?
 }
 
-priv fn tail_of(id: str, count: u64) -> Vec<dockview.logs.Line> from {} needs { Engine } fails { Error } {
+priv fn tail_of(id: str, count: u64) -> Vec<hemopod.logs.Line> from {} needs { Engine } fails { Error } {
     let reply = reply_of(Engine.call("GET", "/containers/${id}/logs?stdout=1&stderr=1&tail=${count}", "", LOG_LIMIT)?)?
-    dockview.logs.lines_of(reply.body.view_of(), !reply.kind.contains("raw-stream"))
+    hemopod.logs.lines_of(reply.body.view_of(), !reply.kind.contains("raw-stream"))
 }
 
 /// The newest log lines of container `id`, oldest first. Very long lines reduce how many come.
-pub fn tail(id: str) -> Vec<dockview.logs.Line> from {} needs { Engine } fails { Error } {
+pub fn tail(id: str) -> Vec<hemopod.logs.Line> from {} needs { Engine } fails { Error } {
     try { tail_of(id, 500)? } catch {
         Error.Large(_) => tail_of(id, 25)?
         e => fail e

@@ -1,37 +1,37 @@
-// [INPUT]: depends on dockview.board
+// [INPUT]: depends on hemopod.board
 // [OUTPUT]: provides tests of tile columns, section heights and tile places
 // [POS]: test sibling of board.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.board_tests
+namespace hemopod.board_tests
 
 test "tiles fill the width at every window size" {
     for w in 200..2400 {
         let width = w.to_f32()
-        let cols = dockview.board.columns(width)
-        let tile = dockview.board.tile_width(width, cols)
-        let last = dockview.board.place(cols - 1, cols, tile, 0.0)
+        let cols = hemopod.board.columns(width)
+        let tile = hemopod.board.tile_width(width, cols)
+        let last = hemopod.board.place(cols - 1, cols, tile, 0.0)
         assert cols >= 1 && (last.x + last.w - width).abs() < 0.1
-        assert tile >= dockview.board.TILE_MIN_W || cols == 1
+        assert tile >= hemopod.board.TILE_MIN_W || cols == 1
     }
 }
 
 test "a section grows by its stopped tiles as it unfolds" {
-    let shut = dockview.board.section_of(5, 3, 0.0, 4, 100.0)
-    let open = dockview.board.section_of(5, 3, 1.0, 4, 100.0)
-    assert shut.idle_h == 0.0 && open.h - shut.h == dockview.board.block(3, 4)
+    let shut = hemopod.board.section_of(5, 3, 0.0, 4, 100.0)
+    let open = hemopod.board.section_of(5, 3, 1.0, 4, 100.0)
+    assert shut.idle_h == 0.0 && open.h - shut.h == hemopod.board.block(3, 4)
     assert shut.top == 100.0 && shut.idle_top == open.idle_top
     // Without stopped containers there is no line to unfold them.
-    assert shut.h - dockview.board.section_of(5, 0, 0.0, 4, 0.0).h == dockview.board.FOLD_H
+    assert shut.h - hemopod.board.section_of(5, 0, 0.0, 4, 0.0).h == hemopod.board.FOLD_H
 }
 
 test "the last live tile ends above the fold line" {
-    let s = dockview.board.section_of(9, 2, 1.0, 4, 0.0)
-    let last = dockview.board.place(8, 4, 224.0, s.top + dockview.board.HEAD_H)
-    assert last.x == 0.0 && last.y + last.h + dockview.board.GAP + dockview.board.FOLD_H == s.idle_top
+    let s = hemopod.board.section_of(9, 2, 1.0, 4, 0.0)
+    let last = hemopod.board.place(8, 4, 224.0, s.top + hemopod.board.HEAD_H)
+    assert last.x == 0.0 && last.y + last.h + hemopod.board.GAP + hemopod.board.FOLD_H == s.idle_top
 }
 
 test "a rectangle on its way starts and ends exactly" {
     let a = ui.Rect.new(10.0, 20.0, 224.0, 62.0)
     let b = ui.Rect.new(0.0, 0.0, 1120.0, 780.0)
-    assert dockview.board.between(a, b, 0.0) == a && dockview.board.between(a, b, 1.0) == b
+    assert hemopod.board.between(a, b, 0.0) == a && hemopod.board.between(a, b, 1.0) == b
 }

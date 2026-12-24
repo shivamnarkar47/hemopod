@@ -1,8 +1,8 @@
-// [INPUT]: depends on dockview.logs
+// [INPUT]: depends on hemopod.logs
 // [OUTPUT]: provides tests of frame splitting, text cleaning and wrapping
 // [POS]: test sibling of logs.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-namespace dockview.logs_tests
+namespace hemopod.logs_tests
 
 priv fn frame(stream: u8, text: str, mut out: std.bytes.Bytes) {
     out.push_byte(stream)
@@ -16,7 +16,7 @@ test "lines split over frames join per stream" {
     frame(1, "one\ntw", mut b)
     frame(2, "bad\n", mut b)
     frame(1, "o\nlast", mut b)
-    let l = dockview.logs.lines_of(b.view_of(), true)
+    let l = hemopod.logs.lines_of(b.view_of(), true)
     assert l.len() == 4
     assert l[0].text == "one"
     assert l[1].text == "bad" && l[1].err
@@ -28,10 +28,10 @@ test "any cut of a framed log is read without a trap" {
     let b = std.bytes.Bytes.new()
     frame(1, "hello\n", mut b)
     frame(2, "world\n", mut b)
-    for n in 0..b.len() + 1 { let _ = dockview.logs.lines_of(b.view_of()[0..n], true) }
+    for n in 0..b.len() + 1 { let _ = hemopod.logs.lines_of(b.view_of()[0..n], true) }
     // A length far past the end of the body.
     let huge: Vec<u8> = [1, 0, 0, 0, 255, 255, 255, 255, 65]
-    assert dockview.logs.lines_of(huge.view_of(), true)[0].text == "A"
+    assert hemopod.logs.lines_of(huge.view_of(), true)[0].text == "A"
 }
 
 test "random bytes never trap" (seed: u64) {
@@ -42,28 +42,28 @@ test "random bytes never trap" (seed: u64) {
         let pick = (x / 65_536) % 8
         b.push_byte(if pick == 0 { 27 } else if pick == 1 { 13 } else if pick == 2 { 10 } else if pick == 3 { 91 } else { ((x / 256) % 256).to_u8() })
     }
-    let raw = dockview.logs.lines_of(b.view_of(), false)
-    let _ = dockview.logs.lines_of(b.view_of(), true)
-    for l in dockview.logs.wrap(raw, 30) { assert l.text.len() <= 30 * 4 }
+    let raw = hemopod.logs.lines_of(b.view_of(), false)
+    let _ = hemopod.logs.lines_of(b.view_of(), true)
+    for l in hemopod.logs.wrap(raw, 30) { assert l.text.len() <= 30 * 4 }
 }
 
 test "escape codes, tabs and carriage returns become plain text" {
-    assert dockview.logs.clean(std.bytes.of_str("\u{1b}[1;32mok\u{1b}[0m\tdone\r")) == "ok    done"
-    assert dockview.logs.clean(std.bytes.of_str("10%\r50%\r100%")) == "100%"
-    assert dockview.logs.clean(std.bytes.of_str("\u{1b}]0;title\u{7}text")) == "text"
-    assert dockview.logs.clean(std.bytes.of_str("cut \u{1b}[3")) == "cut "
+    assert hemopod.logs.clean(std.bytes.of_str("\u{1b}[1;32mok\u{1b}[0m\tdone\r")) == "ok    done"
+    assert hemopod.logs.clean(std.bytes.of_str("10%\r50%\r100%")) == "100%"
+    assert hemopod.logs.clean(std.bytes.of_str("\u{1b}]0;title\u{7}text")) == "text"
+    assert hemopod.logs.clean(std.bytes.of_str("cut \u{1b}[3")) == "cut "
 }
 
 test "a very long line is cut on a character" {
     let s = ""
     for _ in 0..3000u64 { s.push("é") }
-    let out = dockview.logs.clean(std.bytes.of_str(s))
+    let out = hemopod.logs.clean(std.bytes.of_str(s))
     assert out.len() < 4100 && out.ends_with("…")
 }
 
 test "wrapping keeps every character" {
-    let l: Vec<dockview.logs.Line> = [dockview.logs.Line { text: "abcdefghijklmnopqrstuvwxyzé", err: true }]
-    let w = dockview.logs.wrap(l, 20)
+    let l: Vec<hemopod.logs.Line> = [hemopod.logs.Line { text: "abcdefghijklmnopqrstuvwxyzé", err: true }]
+    let w = hemopod.logs.wrap(l, 20)
     assert w.len() == 2
     assert "${w[0].text}${w[1].text}" == "abcdefghijklmnopqrstuvwxyzé"
     assert w[1].err
