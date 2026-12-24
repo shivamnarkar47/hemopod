@@ -18,6 +18,29 @@ It does not delete containers, images or volumes.
 | --- | --- |
 | ![Home](docs/home.png) | ![Container](docs/detail.png) |
 
+## Docker Desktop and Hemopod
+
+Hemopod replaces Docker Desktop's window, not its engine. Docker Desktop stays installed, and its license terms still apply.
+
+| | Docker Desktop's window | Hemopod |
+| --- | --- | --- |
+| Memory of the window, 34 containers running¹ | about 800 MB, 4 processes | about 145 MB, 1 process |
+| Memory once you close it | stays in the background until you quit Docker Desktop, which also stops the engine | none; the engine keeps running |
+| Built with | Electron | native code, drawn with Direct3D 12 |
+| Start the engine at sign-in | yes, with its window processes | yes, with no window process |
+| Containers by Compose project | yes | yes |
+| Start, stop, restart, live log, CPU and memory | yes | yes |
+| CPU, memory and disk of the whole PC | no | yes |
+| Delete containers | yes | no |
+| Images, volumes and builds | yes | no |
+| Terminal and files inside a container | yes | no |
+| Kubernetes, extensions, engine settings and updates | yes | no |
+| Systems | Windows, macOS, Linux | Windows |
+
+¹ Working set on one Windows 11 PC with Docker Desktop 4.77. The engine itself needs the same memory either way and is not counted. Your figures will differ.
+
+Hemopod starts the engine through a switch of Docker Desktop that Docker does not document (`--with-frontend=false`). A Docker Desktop update can change it. For what Hemopod does not do, use Docker Desktop or the `docker` command.
+
 ## Install
 
 1. Download `setup.exe` from the [releases](https://github.com/shivamnarkar47/hemopod/releases).
