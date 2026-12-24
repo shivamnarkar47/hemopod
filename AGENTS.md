@@ -38,12 +38,14 @@ members:
 config:
   package.blood: package manifest, FFI symbol grants for kernel32 and ui
   package.lock: pinned hashes of the ui packages
-  dev.ps1: runs `blood` with the MSVC and Windows SDK paths from ../activate.ps1; adds the `e2e` command
+  dev.ps1: runs `blood` with the MSVC and Windows SDK paths from ../activate.ps1; adds the `e2e` and `setup` commands
+  setup.iss: Inno Setup 6 script; per-user install to %LOCALAPPDATA%\Programs\dockview, Start menu entry, optional engine start at sign-in, uninstaller
   DOCKER_HOST: environment variable; npipe:////./pipe/NAME selects another engine pipe
 
 commands:
   .\dev.ps1 check | test | lint | e2e
   .\dev.ps1 build dockview.main -o dockview.exe
+  .\dev.ps1 setup    builds dockview.exe and dist\setup.exe
   node fake/engine.mjs NAME [MODE]: a fake engine to open the window against
   blood guide | blood guide std | blood guide list: language, stdlib and topic reference
 
