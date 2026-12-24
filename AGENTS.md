@@ -12,6 +12,7 @@ data flow:
 directory:
   icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
   fake/: stand-in Docker engine and the end-to-end checks that use it
+  docs/: screenshots of README.md, taken against the fake engine
 
 members:
   main.blood: window entry `hemopod.main`; forks the background tasks, moves News into the state every 100 ms, ends the tasks on close
@@ -38,6 +39,7 @@ members:
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
   model_tests.blood: selection, question, action, project, measurement, log following, engine failure and splash clock tests
   words_tests.blood: figure and name wording tests
+  README.md: what hemopod is, how to install and build it, for people
 
 config:
   package.blood: package manifest, FFI symbol grants for kernel32 and ui
