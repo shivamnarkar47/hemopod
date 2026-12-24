@@ -1,0 +1,74 @@
+// [INPUT]: depends on shell32 (ShellExecuteW); kernel32 (GetFileAttributesW); dockview.docker (Engine, reply_of); std.json; std.sys.utf8_to_utf16_nul
+// [OUTPUT]: provides launch(root, turn) -> why it failed or "", complaint(), QUESTIONS, Turn, extern service Shell
+// [POS]: starts and stops the engine of Docker Desktop without its window. work.blood calls it and watches the engine for the result.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.desktop
+
+@derive(Copy, Eq, Show)
+pub enum Turn { On, Off }
+
+priv const HIDDEN: i32 = 0
+/// ShellExecuteW answers with a larger number when it worked.
+priv const FAILED_TO: u64 = 32
+priv const NO_FILE: u32 = 0xFFFF_FFFFu32
+
+@target(os: "windows")
+pub shareable extern service Shell {
+    priv fn execute(window: u64, @ptr verb: [u16], @ptr file: [u16], @ptr args: [u16], @ptr folder: [u16], show: i32) -> u64 = "ShellExecuteW";
+    priv fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
+}
+
+/// The program and arguments for `turn`, below the install folder `root`.
+/// `--with-frontend=false` keeps the backend from opening the Electron window and tray. Docker does not document it.
+pub fn command(turn: Turn) -> (str, str) {
+    match turn {
+        .On => (r"resources\com.docker.backend.exe", "--with-frontend=false")
+        .Off => (r"resources\bin\docker.exe", "desktop stop")
+    }
+}
+
+/// Starts the program for `turn` and returns at once. The program outlives dockview.
+pub fn launch(root: str, turn: Turn) -> str needs { Shell } {
+    let (program, args) = command(turn)
+    let file = std.sys.utf8_to_utf16_nul("${root}\\${program}")
+    if Shell.attributes(file.view_of()) == NO_FILE { return "Docker Desktop is not installed in ${root}" }
+    let verb = std.sys.utf8_to_utf16_nul("open")
+    let line = std.sys.utf8_to_utf16_nul(args)
+    let folder = std.sys.utf8_to_utf16_nul(root)
+    let code = Shell.execute(0, verb.view_of(), file.view_of(), line.view_of(), folder.view_of(), HIDDEN)
+    if code > FAILED_TO { "" } else { "Windows refused to run ${program} (code ${code})" }
+}
+
+// ----------------------------------------------------------------------------
+// Questions Docker Desktop asks while it starts
+// ----------------------------------------------------------------------------
+
+/// Docker Desktop serves its open question here, and waits until someone answers.
+pub const QUESTIONS: str = r"\\.\pipe\errorReporter"
+
+/// Asked at every start when the user is not in the group `docker-users`.
+/// "Continue" runs the engine without the privileged helper service. The WSL engine does not need it.
+priv const GROUP_CHECK: str = "Group membership check"
+priv const CONTINUE: str = r#"{"action":"Continue"}"#
+
+@derive(std.Json)
+priv struct Question {
+    title: str = ""
+    message: str = ""
+}
+
+/// Answers the group question. Any other question comes back as text for the user, and "" means there is none.
+/// The layer of Engine must lead to `QUESTIONS`.
+pub fn complaint() -> str needs { dockview.docker.Engine } fails { dockview.docker.Error } {
+    let raw = try { dockview.docker.Engine.call("GET", "/error", "", dockview.docker.SHORT_LIMIT)? } catch {
+        dockview.docker.Error.Offline => { return "" }
+        e => fail e
+    }
+    let body = dockview.docker.reply_of(raw)?.body.into_str_lossy()
+    let q = try { std.json.decode<Question>(body)? } catch {
+        std.json.Bad { expected, found, .. } => fail .Reply("startup question: wants ${expected}, found ${found}")
+    }
+    if q.title != GROUP_CHECK { return "${q.title}. ${q.message.lines()[0]}" }
+    let _ = dockview.docker.reply_of(dockview.docker.Engine.call("POST", "/action", CONTINUE, dockview.docker.SHORT_LIMIT)?)?
+    ""
+}

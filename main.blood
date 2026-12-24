@@ -1,4 +1,4 @@
-// [INPUT]: depends on dockview.model (State, update, apply); dockview.view.draw; dockview.work (hand_out and the loops); dockview.docker.Engine.Pipe; dockview.npipe.Kernel; dockview.host.Kernel; ui.app.Runner; std.tasks.PoolTasks
+// [INPUT]: depends on dockview.model (State, update, apply); dockview.view.draw; dockview.work (hand_out and the loops); dockview.docker.Engine.Pipe; dockview.npipe.Kernel; dockview.host.Kernel; dockview.desktop.Shell; ui.app.Runner; std.tasks.PoolTasks
 // [OUTPUT]: provides main (the window)
 // [POS]: entry of dockview. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -16,8 +16,10 @@ fn window(
     watch: std.sync.Channel<str>,
     deeds: std.sync.Channel<dockview.work.Deed>,
     targets: std.sync.Channel<Vec<str>>,
+    turns: std.sync.Channel<dockview.desktop.Turn>,
+    local: bool,
 ) -> u8 needs { ui.WindowHost } {
-    let s = dockview.model.State {}
+    let s = dockview.model.State { local }
     let r = ui.app.Runner.open<ui.app.Main, dockview.model.Msg>()
     defer r.close()
     r.set_idle_wait_ms(LOOK_MS)
@@ -38,7 +40,7 @@ fn window(
         let changed = false
         while move news.try_recv() is .Ok(found) { if dockview.model.apply(mut s, move found) { changed = true } }
         if changed { r.invalidate(ui.app.MAIN) }
-        for job in move std.mem.take(mut s.jobs) { dockview.work.hand_out(poke, watch, deeds, targets, move job) }
+        for job in move std.mem.take(mut s.jobs) { dockview.work.hand_out(poke, watch, deeds, targets, turns, move job) }
     }
     0
 }
@@ -48,12 +50,16 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         e => { std.sys.Stdio.eprintln("dockview: ${e.words()}"); return 1 }
     }
     let drive = "${std.sys.Env.var("SystemDrive") ?? "C:"}\\"
-    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, dockview.npipe.Kernel, dockview.host.Kernel, dockview.docker.Engine.Pipe(move pipe) } {
+    // Another engine is not Docker Desktop's to start.
+    let local = pipe == dockview.docker.PIPE
+    let root = "${std.sys.Env.var("ProgramFiles") ?? r"C:\Program Files"}\\Docker\\Docker"
+    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, dockview.npipe.Kernel, dockview.host.Kernel, dockview.desktop.Shell, dockview.docker.Engine.Pipe(move pipe) } {
         let news = std.sync.Channel.new<dockview.model.News>(64)
         let poke = std.sync.Channel.new<u8>(1)
         let watch = std.sync.Channel.unbounded<str>()
         let deeds = std.sync.Channel.unbounded<dockview.work.Deed>()
         let targets = std.sync.Channel.unbounded<Vec<str>>()
+        let turns = std.sync.Channel.unbounded<dockview.desktop.Turn>()
         let code = scope {
             let polls = fork { dockview.work.poll_loop(news, poke) }
             let logs = fork { dockview.work.log_loop(news, watch) }
@@ -63,12 +69,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let act3 = fork { dockview.work.act_loop(news, deeds) }
             let meters = fork { dockview.work.meter_loop(news, targets) }
             let pcs = fork { dockview.work.pc_loop(news, drive) }
-            let code = window(news, poke, watch, deeds, targets)
+            let turner = fork { dockview.work.turn_loop(news, turns, root) }
+            let code = window(news, poke, watch, deeds, targets, turns, local)
             // Closed channels end the loops, and cancelling ends a request they still wait for.
             poke.close()
             watch.close()
             deeds.close()
             targets.close()
+            turns.close()
             news.close()
             std.tasks.scope_token().cancel()
             std.tasks.Task.join_ok(move polls)
@@ -78,6 +86,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             std.tasks.Task.join_ok(move act3)
             std.tasks.Task.join_ok(move meters)
             std.tasks.Task.join_ok(move pcs)
+            std.tasks.Task.join_ok(move turner)
             code
         }
         std.sync.Channel.release(move news)
@@ -85,6 +94,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         std.sync.Channel.release(move watch)
         std.sync.Channel.release(move deeds)
         std.sync.Channel.release(move targets)
+        std.sync.Channel.release(move turns)
         code
     }
 }

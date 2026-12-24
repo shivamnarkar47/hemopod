@@ -184,3 +184,34 @@ test "a log failure goes away with the next good read" {
     let _ = dockview.model.apply(mut s, .Logged { id: "a1", lines: [] })
     assert s.log_trouble == ""
 }
+
+test "the engine starts at once and stops only after a yes" {
+    let s = dockview.model.State { local: true }
+    let _ = dockview.model.apply(mut s, .ListFailed { why: "off", offline: true })
+    assert dockview.model.can_turn(s, .On) && !dockview.model.can_turn(s, .Off)
+    dockview.model.update(mut s, .Engine(.On))
+    dockview.model.update(mut s, .Engine(.On))
+    let turns: u64 = 0
+    for j in s.jobs { if j is .Engine(_) { turns += 1 } }
+    assert turns == 1 && s.turning == .Some(.On)
+    let _ = dockview.model.apply(mut s, .Listed([box("a1", "web", "running")]))
+    let _ = dockview.model.apply(mut s, .Turned { turn: .On, why: "" })
+    s.jobs.clear()
+    dockview.model.update(mut s, .Engine(.Off))
+    assert s.asking && s.jobs.len() == 0 && dockview.model.running(s) == 1
+    dockview.model.update(mut s, .Confirm)
+    assert s.jobs[0] is .Engine(.Off)
+}
+
+test "a failed engine start says why and allows another try" {
+    let s = dockview.model.State { local: true }
+    dockview.model.update(mut s, .Engine(.On))
+    let _ = dockview.model.apply(mut s, .Turned { turn: .On, why: "no file" })
+    assert s.notice == "Could not start the engine: no file" && dockview.model.can_turn(s, .On)
+}
+
+test "an engine elsewhere cannot be stopped from here" {
+    let s = opened()
+    dockview.model.update(mut s, .Engine(.Off))
+    assert !s.asking && !dockview.model.can_turn(s, .Off)
+}

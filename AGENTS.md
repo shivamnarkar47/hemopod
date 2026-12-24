@@ -4,8 +4,9 @@ stack: Blood 0.0.22 + ui + ui.app (D3D12, DirectWrite) + Docker Engine API over 
 data flow:
   window thread: main.blood -> model.update / model.apply -> view.draw
   background tasks: work.blood -> docker.blood -> npipe.blood -> \\.\pipe\docker_engine
+  engine on and off: work.turn_loop -> desktop.blood -> Docker Desktop's backend, run without its window
   this PC: work.pc_loop -> host.blood -> kernel32
-  between them: channels only. Jobs go out (poke, watch, deeds, targets), News comes back.
+  between them: channels only. Jobs go out (poke, watch, deeds, targets, turns), News comes back.
 
 directory:
   fake/: stand-in Docker engine and the end-to-end checks that use it
@@ -20,8 +21,9 @@ members:
   board.blood: geometry of the home page as plain numbers; also gives view.blood the tile a page grows from
   theme.blood: colours, springs and text styles
   words.blood: percentages, sizes, short container names and ports as text
-  work.blood: background loops; list every 2 s, open log every 1 s, measurements every 2 s, three action runners
+  work.blood: background loops; list every 2 s, open log every 1 s, measurements every 2 s, three action runners, engine start and stop
   host.blood: kernel32 readings of this PC; processors, memory, system drive
+  desktop.blood: launches Docker Desktop's backend with --with-frontend=false, and `docker desktop stop`; answers its docker-users question over \\.\pipe\errorReporter
   docker.blood: Engine API client; service Engine with a live Pipe layer and a Canned test layer, list, act, tail, meter, error wording
   logs.blood: log frame splitting, escape code removal, wrapping
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation

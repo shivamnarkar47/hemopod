@@ -94,6 +94,19 @@ const cases = {
   async 'a vanished container says so'(e) {
     assert.match((await probe(e.host, 'start', 'gone')).err, /No such container: gone/);
   },
+  async 'the group question is answered with Continue'(e) {
+    e.state.question = { actions: ['Continue', 'Quit'], title: 'Group membership check', message: 'not a member', unhandled: false };
+    assert.equal((await probe(e.host, 'question')).out, '\n');
+    assert.deepEqual(e.state.answers, [{ action: 'Continue' }]);
+  },
+  async 'any other question is shown and left alone'(e) {
+    e.state.question = { actions: ['Quit'], title: 'WSL failed', message: 'Update WSL.\n\nMore.' };
+    assert.equal((await probe(e.host, 'question')).out, 'WSL failed. Update WSL.\n');
+    assert.deepEqual(e.state.answers, []);
+  },
+  async 'no question reads as nothing'() {
+    assert.equal((await probe('npipe:////./pipe/dockview_nobody_here', 'question')).out, '\n');
+  },
   async 'twenty clients at once all get the list'(e) {
     const all = await Promise.all(Array.from({ length: 20 }, () => probe(e.host)));
     for (const r of all) assert.equal(r.out.split('\n').length, 5, r.err);

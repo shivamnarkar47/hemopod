@@ -9,6 +9,8 @@ priv const GUTTER: f32 = 8.0
 priv const PC_H: f32 = 122.0
 priv const PC_GRAPH_H: f32 = 44.0
 priv const TROUBLE_H: f32 = 52.0
+/// The line with the engine at the end of the list.
+priv const FOOT_H: f32 = 58.0
 /// Full shares of the disk from which its bar warns.
 priv const DISK_WARN: f32 = 0.85
 priv const DISK_DANGER: f32 = 0.93
@@ -42,6 +44,7 @@ pub fn plan(s: dockview.model.State, w: f32, h: f32, mut v: ui.View<dockview.mod
         top = top + one.h
         sections.push(one)
     }
+    if s.local { top = top + FOOT_H }
     let list_h = std.num.max(h - list_top, 1.0)
     let y = dockview.parts.glide(mut v, "home_y", s.home_y, top, list_h)
     Plan { w: inner, cols, tile_w: dockview.board.tile_width(inner, cols), list_top, list_h, total: top, y, sections }
@@ -246,6 +249,15 @@ priv fn project(s: dockview.model.State, p: Plan, gi: u64, hide: bool, k: dockvi
     }
 }
 
+/// The end of the list: what the engine does, and the way to stop it.
+priv fn engine(s: dockview.model.State, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
+    v.row("engine", ui.Box { h: .Fixed(FOOT_H), align: .Center }) { mut v =>
+        v.text("state", if s.turning.is_some() { "Stopping the engine" } else { "Docker engine is running" }, k.muted)
+        v.space()
+        dockview.parts.button(mut v, "stop", "Stop engine", .Plain, dockview.model.can_turn(s, .Off), .Engine(.Off))
+    }
+}
+
 // ----------------------------------------------------------------------------
 // Page
 // ----------------------------------------------------------------------------
@@ -263,17 +275,25 @@ pub fn draw(s: dockview.model.State, p: Plan, hide: bool, k: dockview.theme.Look
         if s.loaded && s.rows.len() > 0 {
             dockview.parts.scroller(mut v, "projects", .Home, false, p.w, p.list_h, p.total, s.home_y, p.y) { mut v =>
                 for gi in 0..s.groups.len() { project(s, p, gi, hide, k, mut v) }
+                if s.local { engine(s, k, mut v) }
             }
         } else {
             v.col("empty", ui.Box { h: .Fixed(p.list_h), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
                 if s.loaded {
                     v.text("title", "No containers yet", k.head)
                     v.text("hint", "Containers appear here as soon as you create them.", k.muted)
+                } else if s.turning is .Some(turn) {
+                    v.text("title", if turn == .On { "Starting the Docker engine" } else { "Stopping the Docker engine" }, k.head)
+                    v.text("hint", if turn == .On { "This takes about a minute. Your containers come back with it." } else { "" }, k.muted)
                 } else if s.trouble.is_empty() {
                     v.text("title", "Connecting to the Docker engine", k.muted)
                 } else {
                     v.text("title", s.trouble, k.head)
-                    v.text("hint", "The list comes back by itself when the engine answers.", k.muted)
+                    v.text("hint", if s.local { "It starts without the Docker Desktop window." } else { "The list comes back by itself when the engine answers." }, k.muted)
+                    if s.local {
+                        v.spacer("s", .Fill, .Fixed(8.0))
+                        dockview.parts.button(mut v, "start", "Start engine", .Plain, dockview.model.can_turn(s, .On), .Engine(.On))
+                    }
                 }
             }
         }

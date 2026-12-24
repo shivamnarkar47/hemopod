@@ -1,5 +1,5 @@
 // [INPUT]: depends on dockview.npipe.exchange; dockview.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
-// [OUTPUT]: provides service Engine (call), layers Engine.Pipe and Engine.Canned, Container, Port, Act, Error, Meter, pipe_of(), list(), act(), tail(), meter(), cores_between()
+// [OUTPUT]: provides service Engine (call), layers Engine.Pipe and Engine.Canned, Container, Port, Act, Error, Meter, pipe_of(), list(), awake(), act(), tail(), meter(), cores_between()
 // [POS]: Docker Engine API client of dockview. work.blood calls it from background tasks. It draws nothing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.docker
@@ -11,6 +11,8 @@ namespace dockview.docker
 pub const PIPE: str = r"\\.\pipe\docker_engine"
 
 priv const LIST_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 33_554_432, ms: 10_000 }
+/// A question about the engine itself. It is answered at once or not at all.
+pub const SHORT_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 1_048_576, ms: 2_000 }
 priv const LOG_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 8_388_608, ms: 10_000 }
 priv const METER_LIMIT: dockview.npipe.Limit = dockview.npipe.Limit { bytes: 1_048_576, ms: 5_000 }
 /// A container may take its whole stop grace period before the engine answers.
@@ -57,18 +59,19 @@ pub fn Error.words(e: Error) -> str {
 priv struct Fault { message: str }
 
 pub shareable service Engine {
-    /// The raw HTTP reply to `method path`.
-    fn call(method: str, path: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes from {} fails { Error };
+    /// The raw HTTP reply to `method path`. `body` is JSON or "".
+    fn call(method: str, path: str, body: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes from {} fails { Error };
 }
 
 /// HTTP/1.0 makes the engine close the connection after an unchunked body, so end of stream ends the reply.
-priv fn request_for(method: str, path: str) -> str {
-    "${method} ${path} HTTP/1.0\r\nHost: docker\r\nContent-Length: 0\r\n\r\n"
+priv fn request_for(method: str, path: str, body: str) -> str {
+    let kind = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" }
+    "${method} ${path} HTTP/1.0\r\nHost: docker\r\n${kind}Content-Length: ${body.len()}\r\n\r\n${body}"
 }
 
 pub layer Engine.Pipe(move pipe: str): Engine needs { dockview.npipe.Kernel, std.sys.Clock, std.tasks.Tasks } {
-    fn call(method: str, path: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes fails { Error } {
-        let req = std.bytes.of_str(request_for(method, path))
+    fn call(method: str, path: str, body: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes fails { Error } {
+        let req = std.bytes.of_str(request_for(method, path, body))
         try {
             dockview.npipe.exchange(pipe, req, limit)?
         } catch {
@@ -82,8 +85,8 @@ pub layer Engine.Pipe(move pipe: str): Engine needs { dockview.npipe.Kernel, std
 }
 
 pub layer Engine.Canned(move reply: str): Engine {
-    fn call(method: str, path: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes fails { Error } {
-        let _ = (method.len(), path.len(), limit)
+    fn call(method: str, path: str, body: str, limit: dockview.npipe.Limit) -> std.bytes.Bytes fails { Error } {
+        let _ = (method.len(), path.len(), body.len(), limit)
         let b = std.bytes.Bytes.new()
         b.push_str(reply)
         b
@@ -216,9 +219,14 @@ priv fn container_of(w: Wire) -> Container {
     }
 }
 
+/// Succeeds when the engine serves requests.
+pub fn awake() needs { Engine } fails { Error } {
+    let _ = reply_of(Engine.call("GET", "/_ping", "", SHORT_LIMIT)?)?
+}
+
 /// Every container, stopped ones included, ordered by project and then name.
 pub fn list() -> Vec<Container> from {} needs { Engine } fails { Error } {
-    let reply = reply_of(Engine.call("GET", "/containers/json?all=1", LIST_LIMIT)?)?
+    let reply = reply_of(Engine.call("GET", "/containers/json?all=1", "", LIST_LIMIT)?)?
     let body = reply.body.into_str_lossy()
     let wire = try { std.json.decode<Vec<Wire>>(body)? } catch {
         std.json.Bad { field, expected, found, .. } => fail .Reply("container list: field ${field ?? "?"} wants ${expected}, found ${found}")
@@ -276,7 +284,7 @@ priv struct WireStats {
 
 /// The counters of container `id` now.
 pub fn meter(id: str) -> Meter needs { Engine } fails { Error } {
-    let reply = reply_of(Engine.call("GET", "/containers/${id}/stats?stream=0&one-shot=1", METER_LIMIT)?)?
+    let reply = reply_of(Engine.call("GET", "/containers/${id}/stats?stream=0&one-shot=1", "", METER_LIMIT)?)?
     let body = reply.body.into_str_lossy()
     let w = try { std.json.decode<WireStats>(body)? } catch {
         std.json.Bad { field, expected, found, .. } => fail .Reply("container stats: field ${field ?? "?"} wants ${expected}, found ${found}")
@@ -318,11 +326,11 @@ pub fn Act.doing(a: Act) -> str {
 
 /// Runs `a` on container `id` and returns when the engine is done. A container already in the wanted state succeeds.
 pub fn act(id: str, a: Act) needs { Engine } fails { Error } {
-    let _ = reply_of(Engine.call("POST", "/containers/${id}/${a.word()}", ACT_LIMIT)?)?
+    let _ = reply_of(Engine.call("POST", "/containers/${id}/${a.word()}", "", ACT_LIMIT)?)?
 }
 
 priv fn tail_of(id: str, count: u64) -> Vec<dockview.logs.Line> from {} needs { Engine } fails { Error } {
-    let reply = reply_of(Engine.call("GET", "/containers/${id}/logs?stdout=1&stderr=1&tail=${count}", LOG_LIMIT)?)?
+    let reply = reply_of(Engine.call("GET", "/containers/${id}/logs?stdout=1&stderr=1&tail=${count}", "", LOG_LIMIT)?)?
     dockview.logs.lines_of(reply.body.view_of(), !reply.kind.contains("raw-stream"))
 }
 

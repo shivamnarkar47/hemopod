@@ -47,9 +47,11 @@ priv fn page(s: dockview.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: 
 
 priv fn ask(s: dockview.model.State, a: f32, w: f32, h: f32, k: dockview.theme.Look, mut v: ui.View<dockview.model.Msg>) {
     let scrim = v.style(ui.Style { overlay: true, blocks_input: s.asking, bg: .Some(ui.Color.from_rgb(0x05070a, 0.6 * dockview.parts.clamp(a, 0.0, 1.0))) })
-    let (verb, what) = match s.ask {
-        .Restart => ("Restart", "It is unavailable until it is up again. The other containers keep running.")
-        _ => ("Stop", "It stays stopped until you start it again. The other containers keep running.")
+    let up = dockview.model.running(s)
+    let (verb, whom, what) = match s.ask {
+        .Box(.Restart) => ("Restart", s.picked_name.clone(), "It is unavailable until it is up again. The other containers keep running.")
+        .Box(_) => ("Stop", s.picked_name.clone(), "It stays stopped until you start it again. The other containers keep running.")
+        .EngineOff => ("Stop", "the Docker engine", "This stops ${up} running ${if up == 1 { "container" } else { "containers" }} and closes Docker Desktop. Containers with a restart policy come back when the engine starts.")
     }
     v.stack("ask", ui.Box { w: .Fixed(w), h: .Fixed(h), style: scrim }) { mut v =>
         v.rect("behind", ui.Box { w: .Fill, h: .Fill })
@@ -64,7 +66,7 @@ priv fn ask(s: dockview.model.State, a: f32, w: f32, h: f32, k: dockview.theme.L
             v.col("panel", ui.Box { w: .Fixed(ASK_W), gap: 8.0, style: panel }) { mut v =>
                 v.describe_dialog()
                 if s.asking { v.key(.Escape, ui.Mods {}, .Cancel) }
-                v.text("title", "${verb} ${s.picked_name}?", k.head)
+                v.text("title", "${verb} ${whom}?", k.head)
                 v.text_box("what", what, .Fill, .Hug, k.muted)
                 v.spacer("s", .Fill, .Fixed(8.0))
                 v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>

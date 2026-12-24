@@ -9,7 +9,9 @@ Package {
     ffi: Ffi {
         symbols: [
             "CreateFileW", "WaitNamedPipeW", "PeekNamedPipe", "ReadFile", "WriteFile", "CloseHandle", "GetLastError",
-            "GetSystemTimes", "GlobalMemoryStatusEx", "GetDiskFreeSpaceExW", "GetActiveProcessorCount"
+            "GetSystemTimes", "GlobalMemoryStatusEx", "GetDiskFreeSpaceExW", "GetActiveProcessorCount",
+            "ShellExecuteW", "GetFileAttributesW"
         ]
+        windows: Link { libs: ["shell32"] }
     }
 }

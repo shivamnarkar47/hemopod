@@ -1,5 +1,5 @@
-// [INPUT]: depends on dockview.docker (Container, Act); dockview.host.Reading; dockview.logs.Line
-// [OUTPUT]: provides HISTORY, SAMPLE_S, State, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), groups(rows), can(state, act), picked_row(state), gauge_of(state, id)
+// [INPUT]: depends on dockview.docker (Container, Act); dockview.desktop.Turn; dockview.host.Reading; dockview.logs.Line
+// [OUTPUT]: provides HISTORY, SAMPLE_S, State, Ask, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), groups(rows), can(state, act), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
 // [POS]: view state of dockview and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.model
@@ -34,6 +34,8 @@ pub enum Msg {
     Open(u64)
     /// Goes back to all containers.
     Close
+    /// Starts the engine. A stop asks first.
+    Engine(dockview.desktop.Turn)
     /// Starts the open container. Stop and restart ask first.
     Do(dockview.docker.Act)
     Confirm
@@ -61,6 +63,8 @@ pub enum News {
     LogFailed { id: str, why: str }
     /// `why` is "" when the action worked.
     Acted { id: str, name: str, act: dockview.docker.Act, why: str }
+    /// The engine reached the wanted state, or `why` it did not.
+    Turned { turn: dockview.desktop.Turn, why: str }
     Measured(Vec<Usage>)
     /// This PC now, and the processor share since the reading before.
     Sampled { cpu: f32, pc: dockview.host.Reading }
@@ -72,8 +76,16 @@ pub enum Job {
     /// Reads the log of this container until the next Watch. "" reads none.
     Watch(str)
     Act { id: str, name: str, act: dockview.docker.Act }
+    Engine(dockview.desktop.Turn)
     /// Measures these containers until the next Measure.
     Measure(Vec<str>)
+}
+
+/// What waits for a yes.
+@derive(Copy, Eq)
+pub enum Ask {
+    Box(dockview.docker.Act)
+    EngineOff
 }
 
 pub struct Busy {
@@ -128,7 +140,11 @@ pub struct State {
 
     /// True while the question about `ask` is up.
     pub asking: bool = false
-    pub ask: dockview.docker.Act = .Stop
+    pub ask: Ask = .EngineOff
+    /// dockview can start and stop the engine it reads.
+    pub local: bool = false
+    /// The engine is on its way to this state.
+    pub turning: Option<dockview.desktop.Turn> = .None
     pub busy: Vec<Busy> = []
     /// The result of the newest failed action or a lost container, or "". It stays readable while it leaves.
     pub notice: str = ""
@@ -182,13 +198,38 @@ pub fn gauge_of(s: State, id: str) -> Option<u64> {
 pub fn can(s: State, act: dockview.docker.Act) -> bool {
     if !s.open { return false }
     let .Some(i) = picked_row(s) else { return false }
-    if !s.trouble.is_empty() || busy_with(s, s.picked).is_some() { return false }
+    if !s.trouble.is_empty() || s.turning.is_some() || busy_with(s, s.picked).is_some() { return false }
     let up = is_up(s.rows[i])
     match act {
         .Start => !up && s.rows[i].state != "removing"
         .Stop => up
         .Restart => up
     }
+}
+
+/// True when the engine can be sent to `turn` now.
+pub fn can_turn(s: State, turn: dockview.desktop.Turn) -> bool {
+    s.local && s.turning.is_none() && s.loaded == (turn == .Off)
+}
+
+pub fn running(s: State) -> u64 {
+    let n: u64 = 0
+    for c in s.rows { if is_up(c) { n += 1 } }
+    n
+}
+
+/// True when a yes to `ask` still makes sense.
+priv fn allows(s: State, ask: Ask) -> bool {
+    match ask {
+        .Box(act) => can(s, act)
+        .EngineOff => can_turn(s, .Off)
+    }
+}
+
+priv fn turn_to(mut s: State, turn: dockview.desktop.Turn) {
+    s.noticed = false
+    s.turning = .Some(turn)
+    s.jobs.push(.Engine(turn))
 }
 
 /// `rows` by project. Projects with a running container come first, and "standalone" ends its half.
@@ -278,16 +319,26 @@ pub fn update(mut s: State, msg: Msg) {
                 return
             }
         }
+        .Engine(turn) => {
+            if !can_turn(s, turn) { return }
+            if turn == .On { turn_to(mut s, turn); return }
+            s.ask = .EngineOff
+            s.asking = true
+        }
         .Do(act) => {
             if !can(s, act) { return }
             if act == .Start { perform(mut s, act); return }
-            s.ask = act
+            s.ask = .Box(act)
             s.asking = true
         }
         .Confirm => {
             if !s.asking { return }
             s.asking = false
-            if can(s, s.ask) { perform(mut s, s.ask) }
+            if !allows(s, s.ask) { return }
+            match s.ask {
+                .Box(act) => perform(mut s, act)
+                .EngineOff => turn_to(mut s, .Off)
+            }
         }
     }
 }
@@ -340,7 +391,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
             s.trouble = ""
             follow(mut s)
             // The question goes away when its answer no longer makes sense.
-            if s.asking && !can(s, s.ask) { s.asking = false }
+            if s.asking && !allows(s, s.ask) { s.asking = false }
             remeasure(mut s)
             true
         }
@@ -374,6 +425,12 @@ pub fn apply(mut s: State, move news: News) -> bool {
         .Acted { id, name, act, why } => {
             s.busy.retain { b => b.id != id }
             if !why.is_empty() { tell(mut s, "Could not ${act.word()} ${name}: ${why}") }
+            s.jobs.push(.Poll)
+            true
+        }
+        .Turned { turn, why } => {
+            s.turning = .None
+            if !why.is_empty() { tell(mut s, "Could not ${if turn == .On { "start" } else { "stop" }} the engine: ${why}") }
             s.jobs.push(.Poll)
             true
         }

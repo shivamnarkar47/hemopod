@@ -80,10 +80,10 @@ const json = (code, value) => reply(code, 'application/json', JSON.stringify(val
  */
 export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {} } = {}) {
   const pipe = `\\\\.\\pipe\\${name}`;
-  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0 };
+  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0, question: null, answers: [] };
   const open = new Set();
 
-  const answer = async (method, url, sock) => {
+  const answer = async (method, url, sock, body) => {
     state.calls.push(`${method} ${url}`);
     if (method === 'POST') log(`${method} ${url}`);
     if (state.mode === 'stall') return;
@@ -99,6 +99,9 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
       return sock.end();
     }
     if (url.startsWith('/containers/json')) return sock.end(list);
+    if (url === '/_ping') return sock.end(reply(200, 'text/plain', 'OK'));
+    if (url === '/error') return sock.end(json(200, state.question));
+    if (url === '/action') { state.answers.push(JSON.parse(body)); return sock.end(reply(200, 'text/plain', '')); }
 
     const [, , cid, verb] = url.split('?')[0].split('/');
     const row = state.rows.find((c) => c.Id === cid);
@@ -131,10 +134,12 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
     let text = '';
     sock.on('data', (d) => {
       text += d;
-      if (!text.includes('\r\n\r\n')) return;
+      const end = text.indexOf('\r\n\r\n');
+      if (end < 0 || text.length < end + 4 + Number(/content-length: (\d+)/i.exec(text)?.[1] ?? 0)) return;
       const [method, url] = text.split(' ');
+      const body = text.slice(end + 4);
       text = '';
-      void answer(method, url, sock);
+      void answer(method, url, sock, body);
     });
   });
   await new Promise((ok, no) => server.once('error', no).listen(pipe, ok));
