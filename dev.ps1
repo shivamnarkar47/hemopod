@@ -11,4 +11,11 @@ if ($args[0] -eq 'e2e') {
     exit $LASTEXITCODE
 }
 & blood @args
-exit $LASTEXITCODE
+$code = $LASTEXITCODE
+# Blood links console programs. The window needs none, and Windows opens one at login otherwise.
+if ($code -eq 0 -and $args[0] -eq 'build' -and $args[1] -eq 'dockview.main') {
+    $at = [array]::IndexOf($args, '-o')
+    & editbin /NOLOGO /SUBSYSTEM:WINDOWS $args[$at + 1]
+    $code = $LASTEXITCODE
+}
+exit $code

@@ -1,5 +1,5 @@
 // [INPUT]: depends on dockview.model (State, update, apply); dockview.view.draw; dockview.work (hand_out and the loops); dockview.docker.Engine.Pipe; dockview.npipe.Kernel; dockview.host.Kernel; dockview.desktop.Shell; ui.app.Runner; std.tasks.PoolTasks
-// [OUTPUT]: provides main (the window)
+// [OUTPUT]: provides main: the window, or with `--start-engine` only a silent engine start for the Windows login
 // [POS]: entry of dockview. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview
@@ -54,6 +54,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let local = pipe == dockview.docker.PIPE
     let root = "${std.sys.Env.var("ProgramFiles") ?? r"C:\Program Files"}\\Docker\\Docker"
     provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, dockview.npipe.Kernel, dockview.host.Kernel, dockview.desktop.Shell, dockview.docker.Engine.Pipe(move pipe) } {
+        if std.os.args().contains("--start-engine") {
+            let why = dockview.work.start_engine(root)
+            if why.is_empty() { return 0 }
+            std.sys.Stdio.eprintln("dockview: ${why}")
+            return 1
+        }
         let news = std.sync.Channel.new<dockview.model.News>(64)
         let poke = std.sync.Channel.new<u8>(1)
         let watch = std.sync.Channel.unbounded<str>()

@@ -2,6 +2,7 @@ project: dockview - native Windows viewer for Docker containers, talking to the 
 stack: Blood 0.0.22 + ui + ui.app (D3D12, DirectWrite) + Docker Engine API over HTTP/1.0 on a named pipe; Node for the fake engine
 
 data flow:
+  Windows login: HKCU Run -> dockview.exe --start-engine -> work.start_engine, no window
   window thread: main.blood -> model.update / model.apply -> view.draw
   background tasks: work.blood -> docker.blood -> npipe.blood -> \\.\pipe\docker_engine
   engine on and off: work.turn_loop -> desktop.blood -> Docker Desktop's backend, run without its window

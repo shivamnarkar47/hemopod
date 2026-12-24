@@ -1,5 +1,5 @@
 // [INPUT]: depends on dockview.docker (Engine, list, awake, act, tail, meter); dockview.desktop (launch, complaint); dockview.host.read; dockview.model (News, Job); std.sync.Channel; std.tasks
-// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop
+// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine
 // [POS]: background side of dockview. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace dockview.work
@@ -189,6 +189,14 @@ priv fn turned(root: str, turn: dockview.desktop.Turn) -> str
         if arrived(turn) { return "" }
     }
     "it did not get there within ${TURN_LIMIT_S / 60} minutes"
+}
+
+/// Starts the engine unless it already serves requests. Returns why it failed, or "".
+pub fn start_engine(root: str) -> str
+    needs { dockview.docker.Engine, dockview.npipe.Kernel, dockview.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
+{
+    if arrived(.On) { return "" }
+    try { turned(root, .On)? } catch { std.tasks.Cancelled {} => "cancelled" }
 }
 
 /// Starts and stops the engine. `root` is the install folder of Docker Desktop.
