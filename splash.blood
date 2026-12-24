@@ -1,0 +1,276 @@
+// [INPUT]: depends on hemopod.splash_shape; hemopod.theme; hemopod.parts.clamp; hemopod.board.lerp; hemopod.model (State, splash, running); ui.canvas
+// [OUTPUT]: provides cover(t), draw(state, w, h, view), FACE
+// [POS]: the opening of the window: a drop of blood falls, turns into the whale of the icon, and its pulse writes the name. view.blood lays it over the home page. Its clock is State.splash.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.splash
+
+/// The heavy narrow face of the name. main.blood registers it.
+pub const FACE: u8 = ui.FACE_USER
+
+// ----------------------------------------------------------------------------
+// The score: seconds from the first frame. model.SPLASH_OUT_S and SPLASH_S end it.
+// ----------------------------------------------------------------------------
+
+priv const LAND: f32 = 0.42
+priv const FORMED: f32 = 0.90
+priv const EYE: f32 = 0.80
+priv const PULSE: f32 = 0.95
+priv const PULSE_S: f32 = 0.55
+/// The peak of the pulse, when the whale beats.
+priv const BEAT: f32 = 1.18
+priv const CELLS: f32 = 1.22
+priv const NAME: f32 = 1.05
+priv const WORDS: f32 = 1.55
+
+priv const LETTERS: [str; 7] = ["H", "E", "M", "O", "P", "O", "D"]
+/// The heartbeat of icon/large.svg.
+priv const BEAT_X: [f32; 6] = [84.0, 110.0, 122.0, 141.0, 153.0, 180.0]
+priv const BEAT_Y: [f32; 6] = [156.0, 156.0, 125.0, 186.0, 156.0, 156.0]
+/// Middle of each cell of the spout, in the order they come out.
+priv const CELL_X: [f32; 3] = [104.0, 75.0, 133.0]
+priv const CELL_Y: [f32; 3] = [55.0, 37.0, 37.0]
+/// The sides of a square around 0.
+priv const SIDES: [(f32, f32, f32, f32); 4] = [(-1.0, -1.0, 1.0, -1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, -1.0, 1.0), (-1.0, 1.0, -1.0, -1.0)]
+/// Drops that fly up from the impact: speed sideways, speed up, size.
+priv const SPRAY: [(f32, f32, f32); 10] = [
+    (-480.0, 420.0, 7.0), (-400.0, 560.0, 5.0), (-330.0, 480.0, 8.0), (-280.0, 640.0, 4.0), (-560.0, 300.0, 4.0),
+    (470.0, 440.0, 6.0), (410.0, 580.0, 4.5), (340.0, 500.0, 7.5), (290.0, 660.0, 5.0), (570.0, 320.0, 3.5),
+]
+priv const GRAVITY: f32 = 1500.0
+/// The point of the drawing that lies in the middle of the window, and where the drop lands.
+priv const MID_X: f32 = 128.0
+priv const MID_Y: f32 = 126.0
+priv const FLOOR_Y: f32 = 204.0
+
+// ----------------------------------------------------------------------------
+// Curves
+// ----------------------------------------------------------------------------
+
+/// How far `t` is from `from` on the way through `span`, 0 to 1.
+priv fn way(t: f32, from: f32, span: f32) -> f32 { hemopod.parts.clamp((t - from) / span, 0.0, 1.0) }
+
+priv fn ease(x: f32) -> f32 { let y = 1.0 - x; 1.0 - y * y * y }
+
+/// Goes past 1 and comes back.
+priv fn spring_out(x: f32) -> f32 { let y = x - 1.0; 1.0 + 2.4 * y * y * y + 1.4 * y * y }
+
+/// 0, up to 1 at the middle, and back to 0.
+priv fn bump(x: f32) -> f32 { 4.0 * x * (1.0 - x) }
+
+/// The way out: first the picture goes dark, 0 to 1, then the dark gives way to the page.
+priv const DARK_S: f32 = 0.22
+
+priv fn dark(t: f32) -> f32 { way(t, hemopod.model.SPLASH_OUT_S, DARK_S) }
+
+/// How much of the page behind the splash hides: 1 all of it, 0 nothing.
+pub fn cover(t: f32) -> f32 {
+    let from = hemopod.model.SPLASH_OUT_S + DARK_S
+    let x = way(t, from, hemopod.model.SPLASH_S - from)
+    1.0 - x * x * (3.0 - 2.0 * x)
+}
+
+// ----------------------------------------------------------------------------
+// The drawing
+// ----------------------------------------------------------------------------
+
+/// Puts points of the 256 by 256 drawing on the window: squashed about the floor, then scaled.
+@derive(Copy)
+priv struct Place {
+    x: f32
+    y: f32
+    scale: f32
+    wide: f32
+    tall: f32
+    lift: f32
+}
+
+priv fn Place.at(p: Place, x: f32, y: f32) -> ui.canvas.Pt {
+    let sx = MID_X + (x - MID_X) * p.wide
+    let sy = FLOOR_Y + (y - FLOOR_Y) * p.tall - p.lift
+    ui.canvas.Pt.new(p.x + (sx - MID_X) * p.scale, p.y + (sy - MID_Y) * p.scale)
+}
+
+priv fn disc(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, r: f32, ink: ui.Color) {
+    if r > 0.0 { c.arc(at, r * 0.47, 0.0, 6.2832, ui.canvas.StrokeStyle { width: r * 1.06, ink }) }
+}
+
+/// Edges that two triangles share leave no hairline between them.
+priv const SEAMLESS: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+
+/// How far the body is from the drop, 0, to the whale, 1.
+priv fn formed(t: f32) -> f32 { if t <= LAND + 0.04 { 0.0 } else { spring_out(way(t, LAND + 0.04, FORMED - LAND)) } }
+
+/// The body, without the line round it when `edge` is false.
+priv fn body(mut c: ui.canvas.Ctx, p: Place, m: f32, edge: bool) {
+    let n = hemopod.splash_shape.POINTS
+    let pts: [ui.canvas.Pt; 96] = [ui.canvas.Pt.new(0.0, 0.0); 96]
+    let inks: [ui.Color; 96] = [hemopod.theme.brand(); 96]
+    for i in 0..n {
+        let x = hemopod.board.lerp(hemopod.splash_shape.DROP_X[i], hemopod.splash_shape.WHALE_X[i], m)
+        let y = hemopod.board.lerp(hemopod.splash_shape.DROP_Y[i], hemopod.splash_shape.WHALE_Y[i], m)
+        pts[i] = p.at(x, y)
+        inks[i] = ui.Color.mix_srgb(hemopod.theme.brand_light(), hemopod.theme.brand_deep(), hemopod.parts.clamp((y - 64.0) / 146.0, 0.0, 1.0))
+    }
+    for k in 0..n - 2 {
+        let (i, j, l) = (hemopod.splash_shape.TRIS[k * 3].to_u64(), hemopod.splash_shape.TRIS[k * 3 + 1].to_u64(), hemopod.splash_shape.TRIS[k * 3 + 2].to_u64())
+        c.tri(pts[i], pts[j], pts[l], inks[i], inks[j], inks[l], SEAMLESS)
+    }
+    if !edge { return }
+    // The seamless edges are hard. A thin line in the same ink makes the outline smooth.
+    for i in 0..n { c.line(pts[i], pts[(i + 1) % n], ui.canvas.StrokeStyle { width: 1.6, ink: inks[i], caps: ui.CAP_ROUND }) }
+}
+
+/// The heartbeat as far as `done` of its length.
+priv fn heartbeat(mut c: ui.canvas.Ctx, p: Place, done: f32) {
+    let total: f32 = 0.0
+    let lens: [f32; 5] = [0.0; 5]
+    for i in 0..5 {
+        let (dx, dy) = (BEAT_X[i + 1] - BEAT_X[i], BEAT_Y[i + 1] - BEAT_Y[i])
+        lens[i] = (dx * dx + dy * dy).sqrt()
+        total = total + lens[i]
+    }
+    let left = total * done
+    let white = hemopod.theme.text()
+    for i in 0..5 {
+        if left <= 0.0 { return }
+        let part = std.num.min(left / lens[i], 1.0)
+        let head = p.at(hemopod.board.lerp(BEAT_X[i], BEAT_X[i + 1], part), hemopod.board.lerp(BEAT_Y[i], BEAT_Y[i + 1], part))
+        c.line(p.at(BEAT_X[i], BEAT_Y[i]), head, ui.canvas.StrokeStyle { width: 11.0 * p.scale, ink: white, caps: ui.CAP_ROUND })
+        if done < 1.0 && part < 1.0 { disc(mut c, head, 10.0 * p.scale, white) }
+        left = left - lens[i]
+    }
+}
+
+/// Red light behind the whale. Its fall is steep near the middle and flat at the end, so that no edge shows.
+priv fn glow(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, r: f32, strength: f32) {
+    let mid = hemopod.theme.brand().with_alpha(strength)
+    let half = hemopod.theme.brand().with_alpha(strength * 0.24)
+    let out = hemopod.theme.brand().with_alpha(0.0)
+    let turn: f32 = 6.2832 / 40.0
+    let near = r * 0.45
+    for i in 0..40 {
+        // Turned a little: an edge that lies level leaves a hairline.
+        let (a, b) = (0.05 + i.to_f32() * turn, 0.05 + ((i + 1) % 40).to_f32() * turn)
+        let (na, nb) = (ui.canvas.Pt.new(at.x + near * a.cos(), at.y + near * a.sin()), ui.canvas.Pt.new(at.x + near * b.cos(), at.y + near * b.sin()))
+        let (fa, fb) = (ui.canvas.Pt.new(at.x + r * a.cos(), at.y + r * a.sin()), ui.canvas.Pt.new(at.x + r * b.cos(), at.y + r * b.sin()))
+        c.tri(at, na, nb, mid, half, half, SEAMLESS)
+        c.tri(na, fa, fb, half, out, out, SEAMLESS)
+        c.tri(na, fb, nb, half, out, half, SEAMLESS)
+    }
+}
+
+/// The ring and the small drops of the impact.
+priv fn impact(mut c: ui.canvas.Ctx, p: Place, t: f32) {
+    let ring = way(t, LAND, 0.7)
+    let at = p.at(122.0, FLOOR_Y)
+    if ring > 0.0 && ring < 1.0 {
+        let ink = hemopod.theme.brand().with_alpha(0.7 * (1.0 - ring))
+        let r = (30.0 + 190.0 * ease(ring)) * p.scale
+        // A flat ring, seen from the side.
+        let turn: f32 = 6.2832 / 40.0
+        for i in 0..40 {
+            let (a, b) = (i.to_f32() * turn, (i + 1).to_f32() * turn)
+            c.line(ui.canvas.Pt.new(at.x + r * a.cos(), at.y + r * 0.16 * a.sin()), ui.canvas.Pt.new(at.x + r * b.cos(), at.y + r * 0.16 * b.sin()), ui.canvas.StrokeStyle { width: 3.0 * (1.0 - ring) + 0.5, ink })
+        }
+    }
+    let s = t - LAND
+    if s <= 0.0 || s > 0.8 { return }
+    for (vx, vy, size) in SPRAY {
+        let y = 0.0 - vy * s + 0.5 * GRAVITY * s * s
+        if y > 0.0 { continue }
+        disc(mut c, ui.canvas.Pt.new(at.x + vx * s * p.scale, at.y + y * p.scale), size * p.scale, hemopod.theme.brand())
+    }
+}
+
+/// Where the drawing is at `t`.
+priv fn place(t: f32, w: f32, h: f32) -> Place {
+    let fall = way(t, 0.0, LAND)
+    let since = std.num.max(t - LAND, 0.0)
+    // The impact squashes the body, which swings back.
+    let squash = if t < LAND { 0.0 - 0.16 * fall } else { 0.34 * (0.0 - 6.5 * since).exp() * (since * 17.0).cos() }
+    let beat = bump(way(t, BEAT, 0.26))
+    let scale = hemopod.parts.clamp(std.num.min(w, h) / 640.0, 0.8, 1.5) * (1.0 + 0.05 * beat)
+    Place { x: w * 0.5, y: h * 0.40, scale, wide: 1.0 + squash * 0.8, tall: 1.0 - squash, lift: (1.0 - fall * fall) * (h * 0.40 / scale + 160.0) }
+}
+
+/// The whale and all it wears at `t`.
+priv fn picture(mut c: ui.canvas.Ctx, p: Place, t: f32) {
+    let scale = p.scale
+    body(mut c, p, formed(t), true)
+    disc(mut c, p.at(62.0, 138.0), 8.5 * scale * spring_out(way(t, EYE, 0.25)) * (if t > EYE { 1.0 } else { 0.0 }), hemopod.theme.bg())
+    if t > PULSE { heartbeat(mut c, p, way(t, PULSE, PULSE_S)) }
+    for i in 0..3 {
+        let x = way(t, CELLS + i.to_f32() * 0.09, 0.34)
+        if x <= 0.0 { continue }
+        let grown = spring_out(x)
+        let at = p.at(CELL_X[i], hemopod.board.lerp(92.0, CELL_Y[i], grown))
+        // A line with round ends inside its own width is a square with round corners.
+        let (half, r) = (11.0 * scale * grown, 5.0 * scale)
+        let reach = std.num.max(half - r, 0.0)
+        let ink = hemopod.theme.brand_pale()
+        c.tri_solid(ui.canvas.Pt.new(at.x - reach, at.y - reach), ui.canvas.Pt.new(at.x + reach, at.y - reach), ui.canvas.Pt.new(at.x + reach, at.y + reach), ink, SEAMLESS)
+        c.tri_solid(ui.canvas.Pt.new(at.x - reach, at.y - reach), ui.canvas.Pt.new(at.x + reach, at.y + reach), ui.canvas.Pt.new(at.x - reach, at.y + reach), ink, SEAMLESS)
+        let edge = ui.canvas.StrokeStyle { width: 2.0 * r, ink, caps: ui.CAP_ROUND }
+        for (ax, ay, bx, by) in SIDES {
+            c.line(ui.canvas.Pt.new(at.x + ax * reach, at.y + ay * reach), ui.canvas.Pt.new(at.x + bx * reach, at.y + by * reach), edge)
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Words
+// ----------------------------------------------------------------------------
+
+/// What the engine says so far.
+priv fn status(s: hemopod.model.State) -> str {
+    let up = hemopod.model.running(s)
+    if s.loaded { return "${up} ${if up == 1 { "container" } else { "containers" }} running" }
+    if s.trouble.is_empty() { "connecting to the docker engine" } else { "the docker engine does not answer" }
+}
+
+priv fn name(t: f32, top: f32, size: f32, mut v: ui.View<hemopod.model.Msg>) {
+    v.row("name", ui.Box { justify: .Center, gap: 5.0, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        for i in 0..7 {
+            let x = way(t, NAME + i.to_f32() * 0.055, 0.42)
+            let style = v.style(ui.Style { font: ui.Font.sized(size, FACE), color: .Some(hemopod.theme.brand()), opacity: x })
+            v.col_ix(i, ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: (1.0 - spring_out(x)) * 34.0 + 6.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.text("letter", LETTERS[i], style)
+            }
+        }
+    }
+}
+
+pub fn draw(s: hemopod.model.State, w: f32, h: f32, mut v: ui.View<hemopod.model.Msg>) {
+    let t = s.splash
+    let ground = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(hemopod.theme.bg()), opacity: cover(t) })
+    v.stack("splash", ui.Box { w: .Fixed(w), h: .Fixed(h), style: ground }) { mut v =>
+        // Only keys of the overlay itself count while it blocks input.
+        v.key(.Escape, ui.Mods {}, .Skip)
+        v.key(.Enter, ui.Mods {}, .Skip)
+        v.key(.Space, ui.Mods {}, .Skip)
+        if dark(t) >= 1.0 { return }
+        let side = hemopod.parts.clamp(std.num.min(w, h) / 640.0, 0.8, 1.5)
+        v.canvas("glow", ui.Size { w, h }) { mut c, _t =>
+            let lit = way(t, LAND, 0.5) * 0.16 + bump(way(t, LAND, 0.4)) * 0.14 + bump(way(t, BEAT, 0.5)) * 0.16
+            if lit > 0.0 { glow(mut c, ui.canvas.Pt.new(w * 0.5, h * 0.42), 470.0 * side, lit) }
+        }
+        let p = place(t, w, h)
+        // A canvas of its own keeps the spray behind the body: one canvas draws its lines over its triangles.
+        v.canvas("impact", ui.Size { w, h }) { mut c, _t =>
+            impact(mut c, p, t)
+            // Half a point aside, a second body fills the specks where many triangles of the first meet.
+            body(mut c, Place { x: p.x + 0.5, y: p.y + 0.4, ..p }, formed(t), false)
+        }
+        v.canvas("picture", ui.Size { w, h }) { mut c, _t => picture(mut c, p, t) }
+        let top = h * 0.40 + 104.0 * side
+        name(t, top, 76.0 * side, mut v)
+        let x = way(t, WORDS, 0.35)
+        let words = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MONO), color: .Some(hemopod.theme.muted()), opacity: x })
+        v.row("words", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: top + 112.0 * side, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.text("status", status(s), words)
+        }
+        let veil = v.style(ui.Style { bg: .Some(hemopod.theme.bg().with_alpha(dark(t))) })
+        v.rect("veil", ui.Box { w: .Fill, h: .Fill, style: veil })
+        v.on_click(.Skip)
+    }
+}

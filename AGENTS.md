@@ -10,13 +10,15 @@ data flow:
   between them: channels only. Jobs go out (poke, watch, deeds, targets, turns), News comes back.
 
 directory:
-  icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png) and embed.ps1, which puts it into the exe
+  icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
   fake/: stand-in Docker engine and the end-to-end checks that use it
 
 members:
   main.blood: window entry `hemopod.main`; forks the background tasks, moves News into the state every 100 ms, ends the tasks on close
   model.blood: view state and every rule that changes it; projects, open page, question before a stop, graph samples; pure, no I/O
-  view.blood: puts the window together; grows the page of a container from its tile, draws the question and the notice
+  view.blood: puts the window together; grows the page of a container from its tile, draws the question and the notice, lays the splash over all
+  splash.blood: opening animation of 2.9 s; a drop falls, turns into the whale, its pulse and the name appear; click, Esc, Enter or Space ends it
+  splash_shape.blood: outlines of drop and whale with matching points, and their triangles; made by icon/shape.mjs
   home.blood: home page; CPU, memory and disk of this PC, then the containers by project
   detail.blood: page of one container; its project, actions, CPU and memory graphs, wrapped log
   parts.blood: spring scroller, graph, meter and button that the pages share
@@ -25,7 +27,7 @@ members:
   words.blood: percentages, sizes, short container names and ports as text
   work.blood: background loops; list every 2 s, open log every 1 s, measurements every 2 s, three action runners, engine start and stop
   host.blood: kernel32 readings of this PC; processors, memory, system drive
-  badge.blood: puts the icon of the program on its window, through user32
+  badge.blood: puts the icon and the black title bar on the window, and reads the animation setting of Windows; user32 and dwmapi
   desktop.blood: launches Docker Desktop's backend with --with-frontend=false, and `docker desktop stop`; answers its docker-users question over \\.\pipe\errorReporter
   docker.blood: Engine API client; service Engine with a live Pipe layer and a Canned test layer, list, act, tail, meter, error wording
   logs.blood: log frame splitting, escape code removal, wrapping
@@ -34,7 +36,7 @@ members:
   board_tests.blood: column, section height and tile place tests
   docker_tests.blood: reply, ordering, measurement, error and DOCKER_HOST tests on canned replies
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
-  model_tests.blood: selection, question, action, project, measurement, log following and engine failure tests
+  model_tests.blood: selection, question, action, project, measurement, log following, engine failure and splash clock tests
   words_tests.blood: figure and name wording tests
 
 config:
@@ -46,6 +48,7 @@ config:
 
 commands:
   icon\make.ps1: renders the drawings to hemopod.ico
+  node icon/shape.mjs: makes splash_shape.blood from large.svg
   .\dev.ps1 check | test | lint | e2e
   .\dev.ps1 build hemopod.main -o hemopod.exe
   .\dev.ps1 setup    builds hemopod.exe and dist\setup.exe

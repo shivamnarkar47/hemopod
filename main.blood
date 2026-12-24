@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.model (State, update, apply); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.docker.Engine.Pipe; hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; ui.app.Runner; std.tasks.PoolTasks
+// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.docker.Engine.Pipe; hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; ui.app.Runner; std.tasks.PoolTasks
 // [OUTPUT]: provides main: the window, or with `--start-engine` only a silent engine start for the Windows login
 // [POS]: entry of hemopod. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -6,6 +6,8 @@ namespace hemopod
 
 /// How often an idle window looks for news from the background.
 const LOOK_MS: u64 = 100
+/// How often it draws while the splash runs: never slower than the screen.
+const SPLASH_MS: u64 = 4
 const STARTING: u8 = 0
 const RUNNING: u8 = 1
 
@@ -18,13 +20,16 @@ fn window(
     targets: std.sync.Channel<Vec<str>>,
     turns: std.sync.Channel<hemopod.desktop.Turn>,
     local: bool,
-) -> u8 needs { ui.WindowHost, hemopod.badge.Desk } {
-    let s = hemopod.model.State { local }
+) -> u8 needs { ui.WindowHost, std.sys.Clock, hemopod.badge.Desk } {
+    // Someone who turned animations off in Windows goes straight to the page.
+    let s = hemopod.model.State { local, splash: if hemopod.badge.calm() { hemopod.model.SPLASH_S } else { 0.0 } }
     let r = ui.app.Runner.open<ui.app.Main, hemopod.model.Msg>()
     defer r.close()
     r.set_idle_wait_ms(LOOK_MS)
+    r.font(hemopod.splash.FACE, "Impact")
     let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1120.0, h: 780.0 }, min: .Some(ui.app.Size { w: 720.0, h: 520.0 }) } }
     let phase = STARTING
+    let before = std.sys.Clock.now()
     while r.next(mut s,
         { _s, mut sh => sh.window_with(ui.app.MAIN, "Hemopod", spec) },
         { _w, s, mut v => hemopod.view.draw(s, mut v) },
@@ -36,9 +41,12 @@ fn window(
         if phase == STARTING {
             if !r.is_open(ui.app.MAIN) { return 2 }
             phase = RUNNING
-            let _ = hemopod.badge.put_on()
+            let _ = hemopod.badge.put_on(hemopod.theme.GROUND)
         }
-        let changed = false
+        let now = std.sys.Clock.now()
+        let changed = hemopod.model.tick(mut s, (now - before).to_f32() / 1_000_000_000.0)
+        before = now
+        r.set_idle_wait_ms(if changed { SPLASH_MS } else { LOOK_MS })
         while move news.try_recv() is .Ok(found) { if hemopod.model.apply(mut s, move found) { changed = true } }
         if changed { r.invalidate(ui.app.MAIN) }
         for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, move job) }

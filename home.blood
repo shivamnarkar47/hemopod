@@ -122,7 +122,7 @@ priv fn pc_cards(s: hemopod.model.State, w: f32, k: hemopod.theme.Look, mut v: u
             let used = if s.pc.disk_total == 0 { 0.0 } else { 1.0 - s.pc.disk_free.to_f32() / s.pc.disk_total.to_f32() }
             let (ink, word, style) = if used >= DISK_DANGER { (hemopod.theme.danger(), "Almost full", k.bad) }
                 else if used >= DISK_WARN { (hemopod.theme.warning(), "Filling up", k.warn) }
-                else { (hemopod.theme.cpu(), "", k.small) }
+                else { (hemopod.theme.memory(), "", k.small) }
             caption("Disk", if ready { "of ${hemopod.words.size(s.pc.disk_total)}" } else { "" }, k, mut v)
             v.text("figure", if ready { "${hemopod.words.size(s.pc.disk_free)} free" } else { "" }, k.figure)
             v.space()
@@ -187,7 +187,7 @@ priv fn tiles(s: hemopod.model.State, p: Plan, which: Vec<u64>, top: f32, dim: f
                     let gone = hide && c.id == s.picked
                     let style = v.style(ui.Style {
                         bg: .Some(hemopod.theme.surface()), hover_bg: .Some(hemopod.theme.raised()), pressed_bg: .Some(hemopod.theme.pressed())
-                        radius: 10.0, animate: true, clip_children: true, opacity: if gone { 0.0 } else { dim }, transition: if gone { .Snap } else { .Inherit }
+                        radius: hemopod.theme.CORNER, animate: true, clip_children: true, opacity: if gone { 0.0 } else { dim }, transition: if gone { .Snap } else { .Inherit }
                     })
                     v.col(c.id, ui.Box { w: .Fixed(p.tile_w), h: .Fixed(hemopod.board.TILE_H), gap: 5.0, style, pad: TILE_PAD }) { mut v =>
                         tile_face(s, c, k, mut v)
@@ -234,7 +234,7 @@ priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod
         if idle > 0 {
             let link = v.style(ui.Style {
                 font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(hemopod.theme.muted()), hover_color: .Some(hemopod.theme.text())
-                bg: .Some(ui.Color.clear()), hover_bg: .Some(hemopod.theme.surface()), radius: 6.0, pad: ui.Insets.xy(14.0, 5.0), animate: true
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(hemopod.theme.surface()), radius: hemopod.theme.CORNER, pad: ui.Insets.xy(14.0, 5.0), animate: true
             })
             v.row("fold", ui.Box { h: .Fixed(hemopod.board.FOLD_H) }) { mut v =>
                 v.button_box("toggle", if open { "Hide ${idle} stopped" } else { "Show ${idle} stopped" }, .Hug, .Fixed(26.0), link, .Fold(hemopod.model.key_of(s.groups[gi].name)))

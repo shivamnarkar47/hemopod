@@ -1,6 +1,6 @@
 Package {
     name: "hemopod"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "hemopod.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -11,8 +11,8 @@ Package {
             "CreateFileW", "WaitNamedPipeW", "PeekNamedPipe", "ReadFile", "WriteFile", "CloseHandle", "GetLastError",
             "GetSystemTimes", "GlobalMemoryStatusEx", "GetDiskFreeSpaceExW", "GetActiveProcessorCount",
             "ShellExecuteW", "GetFileAttributesW",
-            "FindWindowExW", "GetWindowThreadProcessId", "GetCurrentThreadId", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "SendMessageW"
+            "FindWindowExW", "GetWindowThreadProcessId", "GetCurrentThreadId", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "SendMessageW", "SystemParametersInfoW", "DwmSetWindowAttribute"
         ]
-        windows: Link { libs: ["shell32", "user32"] }
+        windows: Link { libs: ["shell32", "user32", "dwmapi"] }
     }
 }

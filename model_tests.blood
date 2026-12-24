@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model
-// [OUTPUT]: provides tests of selection, questions, actions, groups, measurements, log following and failure states
+// [OUTPUT]: provides tests of selection, questions, actions, groups, measurements, log following failure states and the splash clock
 // [POS]: test sibling of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model_tests
@@ -214,4 +214,22 @@ test "an engine elsewhere cannot be stopped from here" {
     let s = opened()
     hemopod.model.update(mut s, .Engine(.Off))
     assert !s.asking && !hemopod.model.can_turn(s, .Off)
+}
+
+test "the splash runs out by itself, and a slow frame skips none of it" {
+    let s = hemopod.model.State {}
+    assert hemopod.model.splashing(s)
+    assert hemopod.model.tick(mut s, 3.0) && s.splash < 0.1
+    let frames: u64 = 0
+    while hemopod.model.tick(mut s, 0.016) { frames += 1 }
+    assert !hemopod.model.splashing(s) && frames > 100 && frames < 200
+}
+
+test "a skip goes to the way out and never back" {
+    let s = hemopod.model.State {}
+    hemopod.model.update(mut s, .Skip)
+    assert s.splash == hemopod.model.SPLASH_OUT_S && hemopod.model.splashing(s)
+    s.splash = 2.8
+    hemopod.model.update(mut s, .Skip)
+    assert s.splash == 2.8
 }

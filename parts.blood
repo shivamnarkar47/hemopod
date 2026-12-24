@@ -132,7 +132,7 @@ pub fn button(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, tone: Ton
     let hover = if tone == .Danger { ui.Color.over_srgb(base, hemopod.theme.text(), 0.12) } else { hemopod.theme.pressed() }
     let look = v.style(ui.Style {
         bg: .Some(base), hover_bg: if on { .Some(hover) } else { .None }, pressed_bg: if on { .Some(ui.Color.over_srgb(hover, hemopod.theme.text(), 0.08)) } else { .None }
-        radius: 8.0, opacity: if on { 1.0 } else { 0.4 }, animate: true, pad: ui.Insets.xy(14.0, 8.0)
+        radius: hemopod.theme.CORNER, opacity: if on { 1.0 } else { 0.4 }, animate: true, pad: ui.Insets.xy(14.0, 8.0)
         font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(hemopod.theme.text())
     })
     if on {

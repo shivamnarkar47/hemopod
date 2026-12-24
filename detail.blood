@@ -33,7 +33,7 @@ priv fn family(s: hemopod.model.State) -> Vec<u64> {
 /// The names of the project over the mark that glides to the picked one.
 priv fn pile(s: hemopod.model.State, all: Vec<u64>, total: f32, mark_y: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     v.stack("pile", ui.Box { h: .Fixed(total) }) { mut v =>
-        let mark = v.style(ui.Style { bg: .Some(hemopod.theme.raised()), radius: 8.0 })
+        let mark = v.style(ui.Style { bg: .Some(hemopod.theme.raised()), radius: hemopod.theme.CORNER })
         v.col("mark_at", ui.Box { pad: ui.Insets { left: 0.0, top: mark_y, right: 10.0, bottom: 0.0, specified: true } }) { mut v =>
             v.rect("mark", ui.Box { h: .Fixed(RAIL_ROW), style: mark })
         }

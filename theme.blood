@@ -1,5 +1,5 @@
 // [INPUT]: depends on ui (Color, Style, Font, motion); hemopod.model.Msg
-// [OUTPUT]: provides the colours, the springs, Look and look_of(view)
+// [OUTPUT]: provides the colours, CORNER, the springs, Look and look_of(view)
 // [POS]: the one place for the visual values of hemopod. Every drawing file reads it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.theme
@@ -8,21 +8,34 @@ namespace hemopod.theme
 // Colours
 // ----------------------------------------------------------------------------
 
-pub fn bg() -> ui.Color { ui.Color.from_rgb(0x10141b, 1.0) }
-pub fn surface() -> ui.Color { ui.Color.from_rgb(0x181e27, 1.0) }
-pub fn raised() -> ui.Color { ui.Color.from_rgb(0x212936, 1.0) }
-pub fn pressed() -> ui.Color { ui.Color.from_rgb(0x2a3443, 1.0) }
-pub fn line() -> ui.Color { ui.Color.from_rgb(0x2c3645, 1.0) }
-pub fn text() -> ui.Color { ui.Color.from_rgb(0xe8edf3, 1.0) }
-pub fn muted() -> ui.Color { ui.Color.from_rgb(0x98a5b6, 1.0) }
+/// Black of the window and of its title bar.
+pub const GROUND: u32 = 0x0a0a0a
+
+pub fn bg() -> ui.Color { ui.Color.from_rgb(GROUND, 1.0) }
+pub fn surface() -> ui.Color { ui.Color.from_rgb(0x141414, 1.0) }
+pub fn raised() -> ui.Color { ui.Color.from_rgb(0x1c1c1c, 1.0) }
+pub fn pressed() -> ui.Color { ui.Color.from_rgb(0x292929, 1.0) }
+pub fn line() -> ui.Color { ui.Color.from_rgb(0x333333, 1.0) }
+pub fn text() -> ui.Color { ui.Color.from_rgb(0xf2f2f2, 1.0) }
+pub fn muted() -> ui.Color { ui.Color.from_rgb(0xa2a2a2, 1.0) }
+/// The red of the drop, the whale and the name, and its lit, shaded and pale sides.
+pub fn brand() -> ui.Color { ui.Color.from_rgb(0xdc1f3a, 1.0) }
+pub fn brand_light() -> ui.Color { ui.Color.from_rgb(0xff4258, 1.0) }
+pub fn brand_deep() -> ui.Color { ui.Color.from_rgb(0xb0142c, 1.0) }
+pub fn brand_pale() -> ui.Color { ui.Color.from_rgb(0xffd9d5, 1.0) }
+/// What lies over a page that has to wait.
+pub fn scrim(alpha: f32) -> ui.Color { ui.Color.from_rgb(0x000000, alpha) }
 /// Processor figures everywhere.
-pub fn cpu() -> ui.Color { ui.Color.from_rgb(0x338ced, 1.0) }
-/// Memory figures everywhere.
-pub fn memory() -> ui.Color { ui.Color.from_rgb(0x00a888, 1.0) }
+pub fn cpu() -> ui.Color { ui.Color.from_rgb(0xdc1f3a, 1.0) }
+/// Memory and disk figures everywhere. Red stays with the processor and with danger.
+pub fn memory() -> ui.Color { ui.Color.from_rgb(0xc9c9c9, 1.0) }
 pub fn good() -> ui.Color { ui.Color.from_rgb(0x3fbf5f, 1.0) }
 pub fn warning() -> ui.Color { ui.Color.from_rgb(0xfbb315, 1.0) }
-pub fn danger() -> ui.Color { ui.Color.from_rgb(0xf0605f, 1.0) }
-pub fn danger_fill() -> ui.Color { ui.Color.from_rgb(0xc23435, 1.0) }
+pub fn danger() -> ui.Color { ui.Color.from_rgb(0xff4258, 1.0) }
+pub fn danger_fill() -> ui.Color { ui.Color.from_rgb(0xdc1f3a, 1.0) }
+
+/// Corner of cards, tiles, buttons and dialogs.
+pub const CORNER: f32 = 4.0
 
 // ----------------------------------------------------------------------------
 // Springs: `enter` moves up to a larger number, `exit` down to a smaller one
@@ -75,6 +88,6 @@ pub fn look_of(mut v: ui.View<hemopod.model.Msg>) -> Look {
         figure: v.style(ink(26.0, ui.FACE_SEMIBOLD, text()))
         log: v.style(ink(LOG_PT, ui.FACE_MONO, text()))
         log_err: v.style(ink(LOG_PT, ui.FACE_MONO, ui.Color.from_rgb(0xe3c4c2, 1.0)))
-        card: v.style(ui.Style { bg: .Some(surface()), radius: 10.0, clip_children: true })
+        card: v.style(ui.Style { bg: .Some(surface()), radius: CORNER, clip_children: true })
     }
 }

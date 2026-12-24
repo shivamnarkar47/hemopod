@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.home; hemopod.detail; hemopod.parts; hemopod.theme; hemopod.board; hemopod.model
+// [INPUT]: depends on hemopod.home; hemopod.detail; hemopod.splash; hemopod.parts; hemopod.theme; hemopod.board; hemopod.model
 // [OUTPUT]: provides draw(state, view), cancel_id()
-// [POS]: puts the window together: the home page, the page of one container that grows from its tile, the question before a stop, and the notice
+// [POS]: puts the window together: the home page, the page of one container that grows from its tile, the question before a stop, the notice, and the splash over all of it
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.view
 
@@ -23,7 +23,7 @@ priv fn page(s: hemopod.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: f
     let in_view = hemopod.parts.clamp((p - 0.2) / 0.5, 0.0, 1.0)
     let shell = v.style(ui.Style {
         bg: .Some(ui.Color.mix_srgb(hemopod.theme.surface(), hemopod.theme.bg(), hemopod.parts.clamp(p * 1.4, 0.0, 1.0)))
-        radius: hemopod.board.lerp(10.0, 0.0, p), clip_children: true
+        radius: hemopod.board.lerp(hemopod.theme.CORNER, 0.0, p), clip_children: true
         opacity: if from is .Some(_) { 1.0 } else { p }
         shadow_blur: 32.0, shadow_dy: 10.0, shadow_alpha: 0.45 * (1.0 - p)
     })
@@ -46,7 +46,7 @@ priv fn page(s: hemopod.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: f
 // ----------------------------------------------------------------------------
 
 priv fn ask(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
-    let scrim = v.style(ui.Style { overlay: true, blocks_input: s.asking, bg: .Some(ui.Color.from_rgb(0x05070a, 0.6 * hemopod.parts.clamp(a, 0.0, 1.0))) })
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: s.asking, bg: .Some(hemopod.theme.scrim(0.7 * hemopod.parts.clamp(a, 0.0, 1.0))) })
     let up = hemopod.model.running(s)
     let (verb, whom, what) = match s.ask {
         .Box(.Restart) => ("Restart", s.picked_name.clone(), "It is unavailable until it is up again. The other containers keep running.")
@@ -61,7 +61,7 @@ priv fn ask(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Loo
         v.row("middle", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: std.num.max(h * 0.32 + rise, 0.0), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
             let panel = v.style(ui.Style {
                 overlay: true, blocks_input: s.asking, bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(hemopod.theme.line())
-                radius: 14.0, pad: ui.Insets.all(22.0), opacity: hemopod.parts.clamp(a, SEEN, 1.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5
+                radius: hemopod.theme.CORNER, pad: ui.Insets.all(22.0), opacity: hemopod.parts.clamp(a, SEEN, 1.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5
             })
             v.col("panel", ui.Box { w: .Fixed(ASK_W), gap: 8.0, style: panel }) { mut v =>
                 v.describe_dialog()
@@ -84,7 +84,7 @@ priv fn ask(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Loo
 
 priv fn notice(s: hemopod.model.State, a: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let bar = v.style(ui.Style {
-        bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: 10.0, opacity: hemopod.parts.clamp(a, 0.0, 1.0)
+        bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, opacity: hemopod.parts.clamp(a, 0.0, 1.0)
         pad: ui.Insets { left: 16.0, top: 6.0, right: 6.0, bottom: 6.0, specified: true }, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4
     })
     v.row("notice_at", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: h - 24.0 - 46.0 * a, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
@@ -104,10 +104,16 @@ pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
     let n = v.spring("notice", if s.noticed { 1.0 } else { 0.0 }, hemopod.theme.ASK)
     let plan = hemopod.home.plan(s, w, h, mut v)
     let root = v.style(ui.Style { bg: .Some(hemopod.theme.bg()) })
+    let covered = hemopod.model.splashing(s)
     v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        if covered {
+            if hemopod.splash.cover(s.splash) < 1.0 { hemopod.home.draw(s, plan, false, k, mut v) }
+            hemopod.splash.draw(s, w, h, mut v)
+            return
+        }
         if p < 1.0 { hemopod.home.draw(s, plan, p > 0.0, k, mut v) }
         if p > 0.0 {
-            let dim = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x05070a, 0.5 * p)) })
+            let dim = v.style(ui.Style { bg: .Some(hemopod.theme.scrim(0.6 * p)) })
             v.rect("dim", ui.Box { h: .Fill, style: dim })
             page(s, p, hemopod.home.spot(s, plan), w, h, k, mut v)
         }

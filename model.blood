@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.docker (Container, Act); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line
-// [OUTPUT]: provides HISTORY, SAMPLE_S, State, Ask, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), groups(rows), can(state, act), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
 // [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
@@ -8,6 +8,11 @@ namespace hemopod.model
 pub const HISTORY: u64 = 61
 /// Seconds between two samples, of this PC and of each container.
 pub const SAMPLE_S: u64 = 2
+/// Seconds the splash takes, and when it starts to give way to the page behind it.
+pub const SPLASH_S: f32 = 2.9
+pub const SPLASH_OUT_S: f32 = 2.4
+/// A slow frame moves the splash on by this much at most, so that no part of it is lost.
+priv const TICK_MOST_S: f32 = 0.05
 
 // ----------------------------------------------------------------------------
 // Types
@@ -46,6 +51,8 @@ pub enum Msg {
     Scroll { pane: Pane, to: f32 }
     Look(Option<Peek>)
     Dismiss
+    /// Ends the splash early.
+    Skip
 }
 
 /// Resource use of one container. `cores` is `.None` until two readings exist.
@@ -123,6 +130,8 @@ pub struct Group {
 }
 
 pub struct State {
+    /// Seconds of the splash so far.
+    pub splash: f32 = 0.0
     pub rows: Vec<hemopod.docker.Container> = []
     pub groups: Vec<Group> = []
     /// The engine answered at least once since it was last offline.
@@ -177,6 +186,8 @@ pub fn key_of(id: str) -> u64 { std.hash.fnv1a(id) }
 pub fn is_up(c: hemopod.docker.Container) -> bool {
     c.state == "running" || c.state == "restarting" || c.state == "paused"
 }
+
+pub fn splashing(s: State) -> bool { s.splash < SPLASH_S }
 
 pub fn busy_with(s: State, id: str) -> Option<hemopod.docker.Act> {
     for b in s.busy { if b.id == id { return .Some(b.act) } }
@@ -289,10 +300,18 @@ priv fn perform(mut s: State, act: hemopod.docker.Act) {
     s.jobs.push(.Act { id, name: s.picked_name.clone(), act })
 }
 
+/// Moves the splash on. True while there is something new to draw.
+pub fn tick(mut s: State, seconds: f32) -> bool {
+    if !splashing(s) { return false }
+    s.splash = s.splash + std.num.min(seconds, TICK_MOST_S)
+    true
+}
+
 pub fn update(mut s: State, msg: Msg) {
     match msg {
         .Close => { if s.open { close(mut s) } }
         .Dismiss => s.noticed = false
+        .Skip => s.splash = std.num.max(s.splash, SPLASH_OUT_S)
         .Look(p) => s.look = p
         .Cancel => s.asking = false
         .Scroll { pane, to } => {
