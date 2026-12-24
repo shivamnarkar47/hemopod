@@ -1,0 +1,14 @@
+// [INPUT]: depends on dockview.load; dockview.docker.Engine.Pipe; dockview.npipe.Kernel
+// [OUTPUT]: provides main, a second entry that prints the container list on stdout
+// [POS]: headless check of the engine connection, beside the window in main.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.probe
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = provide { dockview.docker.Engine.Pipe, dockview.npipe.Kernel } { dockview.load() }
+    if !s.failed.is_empty() { std.sys.Stdio.eprintln("dockview: ${s.failed}"); return 1 }
+    for c in s.rows {
+        std.sys.Stdio.write_out("${c.project}\t${c.name}\t${c.state}\n")?
+    }
+    0
+}

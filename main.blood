@@ -1,0 +1,93 @@
+// [INPUT]: depends on dockview.docker (Engine.Pipe, Container, list); dockview.npipe.Kernel; ui, ui.kit, ui.app
+// [OUTPUT]: provides main (the window), State, load, draw, ports_text
+// [POS]: entry of dockview. It owns the view state and reads the engine through dockview.docker.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview
+
+// ----------------------------------------------------------------------------
+// State
+// ----------------------------------------------------------------------------
+
+@derive(Copy, Eq) pub enum Msg { Refresh }
+
+pub struct State {
+    pub rows: Vec<dockview.docker.Container> = []
+    pub failed: str = ""
+}
+
+/// Reads the engine once. A failure keeps the reason and clears the rows.
+pub fn load() -> State needs { dockview.docker.Engine } {
+    try {
+        State { rows: dockview.docker.list()? }
+    } catch {
+        dockview.docker.Error.Offline => State { failed: "Docker engine is not running" }
+        e => State { failed: "$e" }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// View
+// ----------------------------------------------------------------------------
+
+/// Fits the longest engine state, "restarting", so container names line up.
+const STATE_WIDTH: f32 = 76.0
+
+pub fn ports_text(c: dockview.docker.Container) -> str {
+    let out: Vec<str> = []
+    for p in c.ports {
+        if p.outside == 0 { continue }
+        let s = "${p.outside}:${p.inside}"
+        if !out.contains(s) { out.push(s) }
+    }
+    std.text.join(out, "  ")
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    let big = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let head = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(t.muted), pad: ui.Insets.xy(0.0, 6.0) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let line = v.style(ui.Style { bg: .Some(t.surface), radius: 6.0, pad: ui.Insets.xy(12.0, 8.0) })
+    let running: u64 = 0
+    for c in s.rows { if c.state == "running" { running += 1 } }
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.text("title", "Containers", big)
+            v.text("count", "${running} running of ${s.rows.len()}", muted)
+            v.space()
+            ui.kit.button(mut v, "refresh", "Refresh", ui.kit.ButtonStyle {}, .Dark, .Refresh)
+        }
+        if !s.failed.is_empty() { v.text("failed", s.failed, muted) }
+        v.scroll("list", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..s.rows.len() {
+                let starts = i == 0 || s.rows[i].project != s.rows[i - 1].project
+                v.col_ix(i, ui.Box { gap: 4.0 }) { mut v =>
+                    if starts { v.text("project", s.rows[i].project, head) }
+                    v.row("row", ui.Box { align: .Center, gap: 12.0, style: line }) { mut v =>
+                        let tone: ui.kit.BadgeTone = if s.rows[i].state == "running" { .Ok } else { .Neutral }
+                        v.col("state_cell", ui.Box { w: .Fixed(STATE_WIDTH) }) { mut v =>
+                            ui.kit.badge(mut v, "state", s.rows[i].state, tone, .Dark)
+                        }
+                        v.label(s.rows[i].name)
+                        v.space()
+                        v.text("ports", ports_text(s.rows[i]), muted)
+                        v.text("status", s.rows[i].status, muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Entry
+// ----------------------------------------------------------------------------
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, dockview.docker.Engine.Pipe, dockview.npipe.Kernel } {
+        ui.app.run("dockview", 960.0, 680.0, load(), draw) { mut s, move msg, mut _cmds =>
+            match msg { .Refresh => s = load() }
+        }
+    }
+}

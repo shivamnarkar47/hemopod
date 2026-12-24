@@ -1,0 +1,60 @@
+// [INPUT]: depends on dockview.docker
+// [OUTPUT]: provides tests of reply parsing, ordering and failure mapping without an engine
+// [POS]: test sibling of docker.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.docker_tests
+
+const OK: str = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
+
+test "list orders by project then name and tolerates unknown keys" {
+    let body = r#"[{"Id":"b","Names":["/web"],"Image":"nginx","State":"running","Status":"Up 2 hours","Ports":[{"IP":"0.0.0.0","PrivatePort":80,"PublicPort":8080,"Type":"tcp"},{"PrivatePort":443,"Type":"tcp"}],"Labels":{"com.docker.compose.project":"shop"},"SizeRw":1},{"Id":"a","Names":["/db"],"Image":"postgres","State":"exited","Status":"Exited (0)","Ports":[],"Labels":{"com.docker.compose.project":"shop"}},{"Id":"c","Names":[],"Image":"x","State":"created","Status":"Created","Ports":[],"Labels":{}}]"#
+    provide { dockview.docker.Engine.Canned("${OK}${body}") } {
+        let all = dockview.docker.list()?
+        assert all.len() == 3
+        assert all[0].name == "db"
+        assert all[1].name == "web"
+        assert all[1].ports.len() == 2
+        assert all[2].name == "c"
+        assert all[2].project == "standalone"
+    }
+}
+
+test "an engine error keeps its status and message" {
+    provide { dockview.docker.Engine.Canned("HTTP/1.0 500 Internal Server Error\r\n\r\n{\"message\":\"boom\"}") } {
+        let got = try { dockview.docker.list()?; "listed" } catch {
+            dockview.docker.Error.Status { code, body } => "${code} ${body}"
+            e => "$e"
+        }
+        assert got == "500 {\"message\":\"boom\"}"
+    }
+}
+
+test "a truncated reply is refused" {
+    provide { dockview.docker.Engine.Canned("HTTP/1.0 200 OK\r\nConte") } {
+        let got = try { dockview.docker.list()?; "listed" } catch {
+            dockview.docker.Error.Reply(_) => "refused"
+            e => "$e"
+        }
+        assert got == "refused"
+    }
+}
+
+test "null names, ports and labels read as empty" {
+    let body = r#"[{"Id":"abc","Names":null,"Image":"x","State":"exited","Status":"Exited (0)","Ports":null,"Labels":null}]"#
+    provide { dockview.docker.Engine.Canned("${OK}${body}") } {
+        let all = dockview.docker.list()?
+        assert all[0].name == "abc"
+        assert all[0].project == "standalone"
+        assert all[0].ports.len() == 0
+    }
+}
+
+test "ports come out in one order whatever order the engine sends" {
+    let body = r#"[{"Id":"a","Names":["/x"],"Image":"x","State":"running","Status":"Up","Labels":null,"Ports":[{"PrivatePort":9001,"PublicPort":9004,"Type":"tcp"},{"PrivatePort":9000,"PublicPort":9003,"Type":"tcp"}]},{"Id":"b","Names":["/y"],"Image":"x","State":"running","Status":"Up","Labels":null,"Ports":[{"PrivatePort":9000,"PublicPort":9003,"Type":"tcp"},{"PrivatePort":9001,"PublicPort":9004,"Type":"tcp"}]}]"#
+    provide { dockview.docker.Engine.Canned("${OK}${body}") } {
+        let all = dockview.docker.list()?
+        assert all[0].ports[0].outside == 9003
+        assert all[0].ports[1].outside == 9004
+        assert all[0].ports == all[1].ports
+    }
+}

@@ -1,0 +1,153 @@
+// [INPUT]: depends on dockview.npipe.exchange; std.json
+// [OUTPUT]: provides service Engine (get), layers Engine.Pipe and Engine.Canned, Container, Port, Error, list()
+// [POS]: Docker Engine API client of dockview. main.blood calls list(). It draws nothing.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.docker
+
+// ----------------------------------------------------------------------------
+// Transport service: live pipe, or canned bytes in tests
+// ----------------------------------------------------------------------------
+
+pub const PIPE: str = r"\\.\pipe\docker_engine"
+pub const MAX_REPLY: u64 = 33_554_432
+
+@derive(Show)
+pub enum Error {
+    /// Nothing listens on the pipe: the engine is stopped.
+    Offline
+    /// The pipe refused or broke the connection.
+    Io(str)
+    /// The engine answered with a status other than 2xx.
+    Status { code: u64, body: str }
+    /// The bytes are not the reply this client expects.
+    Reply(str)
+}
+
+pub service Engine {
+    /// The raw HTTP reply to `GET path`.
+    fn get(path: str) -> std.bytes.Bytes from {} fails { Error };
+}
+
+/// HTTP/1.0 makes the engine close the connection after an unchunked body, so end of stream ends the reply.
+priv fn request_for(path: str) -> str {
+    "GET ${path} HTTP/1.0\r\nHost: docker\r\nAccept: application/json\r\n\r\n"
+}
+
+pub layer Engine.Pipe: Engine needs { dockview.npipe.Kernel } {
+    fn get(path: str) -> std.bytes.Bytes fails { Error } {
+        let req = std.bytes.of_str(request_for(path))
+        try {
+            dockview.npipe.exchange(PIPE, req, MAX_REPLY)?
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => fail .Offline
+            std.sys.IoError { kind, .. } => fail .Io("${kind}")
+            dockview.npipe.TooLarge { max } => fail .Reply("longer than ${max} bytes")
+        }
+    }
+}
+
+pub layer Engine.Canned(move reply: str): Engine {
+    fn get(path: str) -> std.bytes.Bytes fails { Error } {
+        let _ = path
+        let b = std.bytes.Bytes.new()
+        b.push_str(reply)
+        b
+    }
+}
+
+// ----------------------------------------------------------------------------
+// HTTP reply
+// ----------------------------------------------------------------------------
+
+/// The body of a 2xx reply.
+pub fn body_of(raw: std.bytes.Bytes) -> str fails { Error } {
+    let text = try { raw.to_str()? } catch { std.Malformed { .. } => fail .Reply("not UTF-8") }
+    let split = try { text.find("\r\n\r\n")? } catch { NotFound => fail .Reply("no end of headers") }
+    let head = text[0..split].clone()
+    let body = text[split + 4..text.len()].clone()
+    let words = head.lines()[0].split(" ")
+    if words.len() < 2 || !words[0].starts_with("HTTP/1.") { fail .Reply("bad status line") }
+    let code = try { std.num.parse_u64(words[1])? } catch { _ => fail .Reply("bad status code") }
+    if code < 200 || code > 299 { fail .Status { code, body } }
+    body
+}
+
+// ----------------------------------------------------------------------------
+// Containers
+// ----------------------------------------------------------------------------
+
+@derive(std.Json, Eq, Show)
+pub struct Port {
+    @std.Json(rename: "PrivatePort") pub inside: u64
+    /// 0 when the port is not published on the host.
+    @std.Json(rename: "PublicPort") pub outside: u64 = 0
+    @std.Json(rename: "Type") pub proto: str = "tcp"
+}
+
+pub struct Container {
+    pub id: str
+    pub name: str
+    /// The Compose project, or "standalone".
+    pub project: str
+    pub image: str
+    /// The engine state word, such as "running" or "exited".
+    pub state: str
+    /// The engine status text, such as "Up 2 hours".
+    pub status: str
+    pub ports: Vec<Port>
+}
+
+/// The API object. The engine is written in Go and encodes an empty list or map as null.
+@derive(std.Json)
+priv struct Wire {
+    @std.Json(rename: "Id") id: str
+    @std.Json(rename: "Names") names: Option<Vec<str>>
+    @std.Json(rename: "Image") image: str
+    @std.Json(rename: "State") state: str
+    @std.Json(rename: "Status") status: str
+    @std.Json(rename: "Ports") ports: Option<Vec<Port>>
+    @std.Json(rename: "Labels") labels: Option<Map<str, str>>
+}
+
+/// The first name without the leading slash the API adds, or the id.
+priv fn name_of(w: Wire) -> str {
+    let names = w.names.clone() ?? []
+    if names.len() == 0 { return w.id.clone() }
+    let n = names[0].clone()
+    if n.starts_with("/") { n[1..n.len()].clone() } else { n }
+}
+
+priv fn project_of(w: Wire) -> str {
+    let labels = w.labels.clone() ?? Map.new<str, str>()
+    labels.lookup("com.docker.compose.project") ?? "standalone"
+}
+
+/// The published ports in a fixed order. The engine changes the order between replies.
+priv fn ports_of(w: Wire) -> Vec<Port> {
+    let ports = w.ports.clone() ?? []
+    ports.sort_by { a, b =>
+        if a.outside != b.outside { a.outside.cmp(b.outside) }
+        else if a.inside != b.inside { a.inside.cmp(b.inside) }
+        else { a.proto.cmp(b.proto) }
+    }
+    ports
+}
+
+priv fn container_of(w: Wire) -> Container {
+    Container {
+        id: w.id.clone(), name: name_of(w), project: project_of(w), image: w.image.clone()
+        state: w.state.clone(), status: w.status.clone(), ports: ports_of(w)
+    }
+}
+
+/// Every container, stopped ones included, ordered by project and then name.
+pub fn list() -> Vec<Container> from {} needs { Engine } fails { Error } {
+    let body = body_of(Engine.get("/containers/json?all=1")?)?
+    let wire = try { std.json.decode<Vec<Wire>>(body)? } catch {
+        std.json.Bad { field, expected, found, .. } => fail .Reply("container list: field ${field ?? "?"} wants ${expected}, found ${found}")
+    }
+    let all: Vec<Container> = []
+    for w in wire { all.push(container_of(w)) }
+    all.sort_by { a, b => "${a.project}/${a.name}".cmp("${b.project}/${b.name}") }
+    all
+}

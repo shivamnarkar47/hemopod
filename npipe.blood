@@ -1,0 +1,87 @@
+// [INPUT]: depends on kernel32 (CreateFileW, ReadFile, WriteFile, CloseHandle, GetLastError); std.sys.utf8_to_utf16_nul, std.sys.win_error_to_io
+// [OUTPUT]: provides exchange(pipe, request, max) -> reply bytes over one Windows named pipe connection
+// [POS]: transport leaf of dockview. docker.blood calls it. It knows bytes, not HTTP or Docker.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace dockview.npipe
+
+// ----------------------------------------------------------------------------
+// Win32 ABI
+// ----------------------------------------------------------------------------
+
+@derive(Copy)
+@repr(transparent)
+priv struct WinPtr { priv addr: u64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Count { value: u32 }
+
+priv const INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+priv const GENERIC_READ_WRITE: u32 = 0xC000_0000u32
+priv const OPEN_EXISTING: u32 = 3u32
+priv const ERROR_BROKEN_PIPE: u32 = 109u32
+priv const ERROR_PIPE_NOT_CONNECTED: u32 = 233u32
+priv const CHUNK: u64 = 65536u64
+
+@target(os: "windows")
+pub shareable extern service Kernel {
+    priv fn create_file(@ptr path: [u16], access: u32, share: u32, sec: Option<WinPtr>, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    priv fn read_file(handle: Option<WinPtr>, @ptr mut buf: [u8], len: u32, mut got: Option<Count>, overlapped: Option<WinPtr>) -> i32 = "ReadFile";
+    priv fn write_file(handle: Option<WinPtr>, @ptr buf: [u8], len: u32, mut wrote: Option<Count>, overlapped: Option<WinPtr>) -> i32 = "WriteFile";
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    priv fn last_error() -> u32 = "GetLastError";
+}
+
+// ----------------------------------------------------------------------------
+// One request, one connection
+// ----------------------------------------------------------------------------
+
+priv fn count_of(c: Option<Count>) -> u64 {
+    match c {
+        .Some(n) => n.value.to_u64()
+        .None => 0
+    }
+}
+
+/// Sends `request` on a new connection to `pipe` and returns every byte up to the server's close.
+/// A reply longer than `max` fails with `TooLarge`.
+pub fn exchange(pipe: str, request: [u8], max: u64) -> std.bytes.Bytes needs { Kernel } fails { std.sys.IoError, TooLarge } {
+    let wide = std.sys.utf8_to_utf16_nul(pipe)
+    let h = Kernel.create_file(wide.view_of(), GENERIC_READ_WRITE, 0, .None, OPEN_EXISTING, 0, 0)
+    if h == INVALID_HANDLE { fail std.sys.win_error_to_io(Kernel.last_error(), pipe) }
+    defer { let _ = Kernel.close_handle(h) }
+
+    let sent: u64 = 0
+    while sent < request.len {
+        let wrote: Option<Count> = .Some(Count { value: 0 })
+        let left = request.len - sent
+        let n = if left < CHUNK { left } else { CHUNK }
+        let ok = Kernel.write_file(.Some(WinPtr { addr: h }), request[sent..sent + n], n.to_u32(), mut wrote, .None)
+        if ok == 0 { fail std.sys.win_error_to_io(Kernel.last_error(), pipe) }
+        sent += count_of(wrote)
+    }
+
+    let out = std.bytes.Bytes.new()
+    let buf: Vec<u8> = Vec.filled<u8>(CHUNK, 0)
+    loop {
+        let got: Option<Count> = .Some(Count { value: 0 })
+        let ok = {
+            let window: [u8] = buf.slice_mut(0, CHUNK)
+            Kernel.read_file(.Some(WinPtr { addr: h }), mut window, CHUNK.to_u32(), mut got, .None)
+        }
+        if ok == 0 {
+            let code = Kernel.last_error()
+            if code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED { break }
+            fail std.sys.win_error_to_io(code, pipe)
+        }
+        let n = count_of(got)
+        if n == 0 { break }
+        if out.len() + n > max { fail TooLarge { max } }
+        out.push_bytes(buf[0..n])
+    }
+    out
+}
+
+/// The reply passed the caller's size limit.
+@derive(Copy, Show)
+pub struct TooLarge { pub max: u64 }
