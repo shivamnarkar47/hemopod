@@ -67,3 +67,7 @@ You need Blood 0.0.22, the MSVC linker with a Windows SDK, Node for the end-to-e
 ```
 
 [AGENTS.md](AGENTS.md) maps the source files.
+
+## License
+
+[MIT](LICENSE)

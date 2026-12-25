@@ -40,6 +40,7 @@ members:
   model_tests.blood: selection, question, action, project, measurement, log following, engine failure and splash clock tests
   words_tests.blood: figure and name wording tests
   README.md: what hemopod is, how to install and build it, for people
+  LICENSE: MIT
 
 config:
   package.blood: package manifest, FFI symbol grants for kernel32 and ui
