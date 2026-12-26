@@ -1,0 +1,415 @@
+// [INPUT]: depends on hemopod.order; hemopod.docker.Container
+// [OUTPUT]: provides tests of the labels, of the start and stop order, of jobs, health, limits, failures, cycles and scale, and a simulated engine with random projects
+// [POS]: test sibling of order.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.order_tests
+
+/// A stopped container "p-SERVICE-1" of service `service` with id `service`.
+priv fn box(service: str, depends_on: str) -> hemopod.docker.Container {
+    hemopod.docker.Container {
+        id: service.clone(), name: "p-${service}-1", project: "p", image: "i", state: "exited", status: "", ports: []
+        service: service.clone(), once: false, depends_on: depends_on.clone()
+    }
+}
+
+priv fn starts(rows: Vec<hemopod.docker.Container>) -> hemopod.order.Round {
+    hemopod.order.plan(.Start, "p", rows, [c.id.clone() for c in rows if !hemopod.model.is_up(c) && !c.once])
+}
+
+priv fn stops(rows: Vec<hemopod.docker.Container>) -> hemopod.order.Round {
+    hemopod.order.plan(.Stop, "p", rows, [c.id.clone() for c in rows if hemopod.model.is_up(c)])
+}
+
+priv fn up(move c: hemopod.docker.Container) -> hemopod.docker.Container { c.state = "running"; c }
+
+/// The step in one line: whose turn it is, and what the window hears.
+priv fn told(m: hemopod.order.Move) -> str {
+    let out: Vec<str> = []
+    for g in m.go { out.push("go ${g.0}") }
+    for w in m.words {
+        match w {
+            .Waits { id, what } => { if !what.is_empty() { out.push("${id} ${what}") } }
+            .Free(id) => out.push("free ${id}")
+            .Told(text) => out.push(text.clone())
+        }
+    }
+    std.text.join(out, "; ")
+}
+
+priv fn says(mut r: hemopod.order.Round, id: str, life: hemopod.docker.Life) {
+    hemopod.order.learn(mut r, [hemopod.order.Reading { id: id.clone(), life }])
+}
+
+priv fn step(mut r: hemopod.order.Round, now: u64) -> str { told(hemopod.order.step(mut r, now)) }
+
+priv fn did(mut r: hemopod.order.Round, id: str) { hemopod.order.done(mut r, id, true, 0) }
+
+// ----------------------------------------------------------------------------
+// Labels
+// ----------------------------------------------------------------------------
+
+test "the label is read in the forms of every Compose version" {
+    let n = hemopod.order.needs_of("db:service_healthy:false,migrate:service_completed_successfully:true,cache:service_started:false")
+    assert n.len() == 3 && n[0].service == "db" && n[0].until == .Healthy && n[1].until == .Ended && n[2].until == .Started
+    let old = hemopod.order.needs_of("db,cache")
+    assert old.len() == 2 && old[1].service == "cache" && old[0].until == .Ready
+    assert hemopod.order.needs_of("").len() == 0 && hemopod.order.needs_of(",:,").len() == 0
+    assert hemopod.order.needs_of("db:service_invented:x:y")[0].until == .Started
+}
+
+// ----------------------------------------------------------------------------
+// Start
+// ----------------------------------------------------------------------------
+
+test "containers without labels all start at once" {
+    let r = starts([box("", ""), box("", "")])
+    assert hemopod.order.step(mut r, 0).go.len() == 2 && r.members.len() == 2
+}
+
+test "a service starts after those it needs, and the rest in parallel" {
+    let r = starts([box("api", "db:service_started:false,cache:service_started:false"), box("cache", ""), box("db", ""), box("web", "api:service_started:false")])
+    assert step(mut r, 0) == "go cache; go db; api waiting for db; web waiting for api"
+    did(mut r, "db")
+    assert step(mut r, 1) == "api waiting for cache"
+    did(mut r, "cache")
+    assert step(mut r, 2) == "go api"
+    did(mut r, "api")
+    assert step(mut r, 2) == "go web" && !hemopod.order.over(r)
+    did(mut r, "web")
+    assert hemopod.order.over(r)
+}
+
+test "a dependency has to be healthy, not only up" {
+    let r = starts([box("db", ""), box("web", "db:service_healthy:false")])
+    assert step(mut r, 0) == "go db; web waiting for db" && hemopod.order.wanted(r).len() == 0
+    did(mut r, "db")
+    assert step(mut r, 1) == "" && hemopod.order.wanted(r)[0] == "db"
+    says(mut r, "db", .Starting)
+    assert step(mut r, 2) == ""
+    says(mut r, "db", .Healthy)
+    assert step(mut r, 3) == "go web"
+}
+
+test "an unhealthy dependency, one without a check and one that ended give one line each" {
+    let ends: Vec<(hemopod.docker.Life, str)> = [(.Unhealthy, "db is unhealthy"), (.Up, "db has no health check"), (.Ended(3), "db stopped with exit code 3"), (.Gone, "db was removed")]
+    for e in ends {
+        let r = starts([box("api", "db:service_healthy:false"), box("db", ""), box("web", "api:service_started:false,db:service_healthy:false")])
+        let _ = step(mut r, 0)
+        did(mut r, "db")
+        says(mut r, "db", e.0)
+        assert step(mut r, 1) == "free api; free web; p: api and web were not started, because ${e.1}"
+        assert hemopod.order.over(r) && step(mut r, 2) == ""
+    }
+}
+
+test "health and jobs have a time limit" {
+    let r = starts([box("db", ""), box("web", "db:service_healthy:false")])
+    let _ = step(mut r, 0)
+    hemopod.order.done(mut r, "db", true, 100)
+    says(mut r, "db", .Starting)
+    assert step(mut r, 99 + hemopod.order.HEALTH_S) == ""
+    assert step(mut r, 100 + hemopod.order.HEALTH_S) == "free web; p: web was not started, because db was not healthy within 5 minutes"
+    let j = starts([box("job", ""), box("web", "job:service_completed_successfully:false")])
+    says(mut j, "job", .Fresh)
+    let _ = step(mut j, 0)
+    did(mut j, "job")
+    says(mut j, "job", .Up)
+    assert step(mut j, hemopod.order.JOB_S - 1) == ""
+    assert step(mut j, hemopod.order.JOB_S) == "free web; p: web was not started, because job did not end within 30 minutes"
+}
+
+test "the oldest labels want health only where there is a check" {
+    let r = starts([box("db", ""), box("web", "db")])
+    let _ = step(mut r, 0)
+    did(mut r, "db")
+    says(mut r, "db", .Starting)
+    assert step(mut r, 1) == ""
+    says(mut r, "db", .Up)
+    assert step(mut r, 1) == "go web"
+}
+
+test "a job that ended well is not run again, and counts" {
+    let r = starts([box("migrate", "db:service_healthy:false"), box("db", ""), box("web", "migrate:service_completed_successfully:false")])
+    assert hemopod.order.wanted(r)[0] == "migrate"
+    says(mut r, "migrate", .Ended(0))
+    assert step(mut r, 0) == "go db; go web; free migrate"
+    did(mut r, "db")
+    did(mut r, "web")
+    assert hemopod.order.over(r) && step(mut r, 1) == ""
+}
+
+test "a job that failed or never ran runs, and the others wait for its end" {
+    for before in [hemopod.docker.Life.Ended(1), hemopod.docker.Life.Fresh] {
+        let r = starts([box("migrate", ""), box("web", "migrate:service_completed_successfully:false")])
+        says(mut r, "migrate", before)
+        assert step(mut r, 0) == "go migrate; web waiting for migrate"
+        did(mut r, "migrate")
+        // What it said before it ran no longer counts.
+        assert step(mut r, 1) == ""
+        says(mut r, "migrate", .Up)
+        assert step(mut r, 2) == ""
+        says(mut r, "migrate", .Ended(0))
+        assert step(mut r, 3) == "go web"
+    }
+}
+
+test "a job that fails keeps back all that need it, with one line" {
+    let rows: Vec<hemopod.docker.Container> = [box("free", ""), box("migrate", "")]
+    for n in 0..6 { rows.push(box("w${n}", "migrate:service_completed_successfully:false")) }
+    let r = starts(rows)
+    says(mut r, "migrate", .Fresh)
+    let _ = step(mut r, 0)
+    did(mut r, "migrate")
+    says(mut r, "migrate", .Ended(1))
+    assert step(mut r, 1).ends_with("; p: w0, w1, w2, w3 and 2 more were not started, because migrate ended with exit code 1")
+    assert !hemopod.order.over(r)
+    did(mut r, "free")
+    assert hemopod.order.over(r)
+}
+
+test "an ended container that nobody waits for as a job starts again" {
+    let r = starts([box("seed", ""), box("web", "seed:service_started:false")])
+    assert hemopod.order.wanted(r).len() == 0 && step(mut r, 0) == "go seed; web waiting for seed"
+}
+
+test "a job whose end the engine never tells does not hold the project for ever" {
+    let r = starts([box("job", ""), box("web", "job:service_completed_successfully:false")])
+    assert step(mut r, 1) == "web waiting for job"
+    let _ = step(mut r, hemopod.order.LATE_S)
+    assert hemopod.order.over(r)
+}
+
+test "a dependency that cannot start keeps back its whole chain" {
+    let r = starts([box("api", "db:service_started:false"), box("db", ""), box("web", "api:service_started:false")])
+    let _ = step(mut r, 0)
+    hemopod.order.done(mut r, "db", false, 1)
+    assert step(mut r, 1) == "free api; free web; p: api and web were not started, because db could not start"
+}
+
+test "a dependency that already runs counts" {
+    let r = starts([up(box("cache", "")), up(box("db", "")), box("web", "cache:service_started:false,db:service_healthy:false")])
+    assert step(mut r, 0) == "web waiting for db" && hemopod.order.wanted(r).len() == 1
+    says(mut r, "db", .Healthy)
+    assert step(mut r, 0) == "go web"
+}
+
+test "a dependency that someone else starts gets a minute" {
+    let r = hemopod.order.plan(.Start, "p", [box("db", ""), box("web", "db:service_started:false")], ["web"])
+    says(mut r, "db", .Ended(0))
+    assert step(mut r, 0) == "web waiting for db"
+    says(mut r, "db", .Up)
+    let late = r.clone()
+    assert step(mut r, 5) == "go web"
+    says(mut late, "db", .Ended(0))
+    assert step(mut late, hemopod.order.LATE_S) == "free web; p: web was not started, because db is not running"
+}
+
+test "a dependency outside the project is left out" {
+    let other = box("db", "")
+    other.project = "q"
+    let run = box("tool", "")
+    run.once = true
+    let r = starts([box("web", "db:service_healthy:false,ghost:service_started:false,tool:service_completed_successfully:false"), other, run])
+    assert step(mut r, 0) == "go web" && r.members.len() == 2
+}
+
+test "a cycle starts, and what hangs on it still waits" {
+    let r = starts([box("a", "b:service_healthy:false"), box("b", "a:service_healthy:false"), box("me", "me:service_healthy:false"), box("web", "a:service_started:false")])
+    assert step(mut r, 0) == "go a; go b; go me; web waiting for a"
+    did(mut r, "a")
+    assert step(mut r, 0) == "go web"
+}
+
+test "all containers of a scaled service count" {
+    let two = box("db", "")
+    two.id = "db2"
+    two.name = "p-db-2"
+    let r = starts([box("db", ""), two, box("web", "db:service_healthy:false")])
+    assert step(mut r, 0) == "go db; go db2; web waiting for db"
+    did(mut r, "db")
+    did(mut r, "db2")
+    says(mut r, "db", .Healthy)
+    says(mut r, "db2", .Starting)
+    assert step(mut r, 1) == "web waiting for db-2"
+    says(mut r, "db2", .Healthy)
+    assert step(mut r, 1) == "go web"
+}
+
+test "a container the user stops takes down the plans of those that need it, and no others" {
+    let r = starts([box("api", "db:service_healthy:false"), box("cache", ""), box("db", ""), box("web", "cache:service_healthy:false")])
+    let _ = step(mut r, 0)
+    did(mut r, "db")
+    did(mut r, "cache")
+    let back = r.clone()
+    hemopod.order.halted(mut r, "db", false, 5)
+    assert step(mut r, 5) == "free api; p: api was not started, because db was stopped"
+    says(mut r, "cache", .Healthy)
+    assert step(mut r, 6) == "go web"
+    // A restart passes through a moment in which the container is down.
+    hemopod.order.halted(mut back, "db", true, 5)
+    says(mut back, "db", .Ended(0))
+    assert step(mut back, 6) == ""
+    says(mut back, "db", .Healthy)
+    assert step(mut back, 7) == "go api"
+}
+
+test "giving up lets go of all that waits and says so once" {
+    let r = starts([box("api", "db:service_started:false"), box("db", "")])
+    let _ = step(mut r, 0)
+    assert hemopod.order.give_up(mut r, "no engine").len() == 2
+    assert !hemopod.order.over(r) && hemopod.order.works_on(r, "db") && hemopod.order.give_up(mut r, "no engine").len() == 0
+    did(mut r, "db")
+    assert step(mut r, 1) == "" && hemopod.order.over(r)
+}
+
+// ----------------------------------------------------------------------------
+// Stop
+// ----------------------------------------------------------------------------
+
+test "a project stops from the outside in, past what is down already" {
+    let r = stops([up(box("db", "")), box("api", "db:service_healthy:false"), up(box("web", "api:service_started:false")), up(box("cache", ""))])
+    assert step(mut r, 0) == "go web; go cache; db waiting for api"
+    did(mut r, "web")
+    assert step(mut r, 0) == "go db"
+    did(mut r, "db")
+    did(mut r, "cache")
+    assert hemopod.order.over(r)
+}
+
+test "a stop that fails does not keep the others up" {
+    let r = stops([up(box("db", "")), up(box("web", "db:service_started:false"))])
+    assert step(mut r, 0) == "go web; db waiting for web"
+    hemopod.order.done(mut r, "web", false, 0)
+    assert step(mut r, 0) == "go db"
+}
+
+// ----------------------------------------------------------------------------
+// Random projects against a simulated engine
+// ----------------------------------------------------------------------------
+
+/// A small steady source of numbers: the same project for the same seed.
+priv fn next(mut x: u64, below: u64) -> u64 {
+    x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+    (x / 65_536) % below
+}
+
+priv const WORDS: [str; 4] = ["service_started", "service_healthy", "service_completed_successfully", "running_or_healthy"]
+
+/// What container `i` does once it runs: 0 and 1 end well, 2 fails, 3 is unhealthy, 4 hangs, the others get healthy.
+priv fn lives(kind: u64, age: u64) -> hemopod.docker.Life {
+    if kind == 4 { return .Starting }
+    if age < 3 { return .Starting }
+    if kind < 2 { .Ended(0) } else if kind == 2 { .Ended(1) } else if kind == 3 { .Unhealthy } else { .Healthy }
+}
+
+/// True when `life` is what `word` asks for.
+priv fn meets(word: u64, life: hemopod.docker.Life) -> bool {
+    if word == 0 { return true }
+    if word == 2 { return life == .Ended(0) }
+    life == .Healthy
+}
+
+priv fn index(rows: Vec<hemopod.docker.Container>, id: str) -> u64 {
+    for i in 0..rows.len() { if rows[i].id == id { return i } }
+    rows.len()
+}
+
+test "never starts before its dependencies, and always ends" (seed: u64) {
+    let x = seed + 1
+    for _ in 0..40 {
+        let n = 1 + next(mut x, 12)
+        let kinds: Vec<u64> = []
+        let rows: Vec<hemopod.docker.Container> = []
+        // The needs of each container that point back. A few more point ahead, and make cycles.
+        let back: Vec<Vec<(u64, u64)>> = []
+        let cyclic = next(mut x, 4) == 0
+        for i in 0..n {
+            let label: Vec<str> = []
+            let mine: Vec<(u64, u64)> = []
+            for d in 0..n {
+                if d == i || next(mut x, 4) != 0 || (d > i && !cyclic) { continue }
+                let w = next(mut x, 4)
+                label.push("s${d}:${WORDS[w]}:false")
+                mine.push((d, w))
+            }
+            back.push(mine)
+            kinds.push(next(mut x, 9))
+            rows.push(box("s${i}", std.text.join(label, ",")))
+        }
+        let r = starts(rows)
+        let began: Vec<Option<u64>> = [.None for _ in 0..n]
+        let busy: Vec<(u64, u64)> = []
+        let freed: Vec<u64> = []
+        let spared: Vec<bool> = [false for _ in 0..n]
+        let now: u64 = 0
+        while !hemopod.order.over(r) {
+            assert now < 12 * (hemopod.order.JOB_S + hemopod.order.HEALTH_S)
+            let found: Vec<hemopod.order.Reading> = []
+            for id in hemopod.order.wanted(r) {
+                let i = index(rows, id)
+                let life = match began[i] {
+                    .Some(t) => lives(kinds[i], now - t)
+                    // Before its start each one shows how it ended last time.
+                    .None => if kinds[i] % 2 == 0 { hemopod.docker.Life.Ended(0) } else { hemopod.docker.Life.Ended(9) }
+                }
+                if began[i] is .None && life == .Ended(0) { spared[i] = true }
+                found.push(hemopod.order.Reading { id: id.clone(), life })
+            }
+            hemopod.order.learn(mut r, found)
+            let m = hemopod.order.step(mut r, now)
+            for w in m.words { if w is .Free(id) { freed.push(index(rows, id)) } }
+            for g in m.go {
+                let i = index(rows, g.0)
+                assert began[i] is .None && !spared[i]
+                if !cyclic {
+                    for need in back[i] {
+                        let ok = match began[need.0] {
+                            .Some(t) => { let free = true; for b in busy { if b.0 == need.0 { free = false } }; free && meets(need.1, lives(kinds[need.0], now - t)) }
+                            .None => spared[need.0]
+                        }
+                        assert ok
+                    }
+                }
+                began[i] = .Some(now)
+                busy.push((i, now + next(mut x, 3)))
+            }
+            for b in busy.clone() { if b.1 <= now { hemopod.order.done(mut r, "s${b.0}", true, now) } }
+            busy.retain { b => b.1 > now }
+            // Long waits need no small steps.
+            now += if now < 200 { 1 } else { 30 }
+        }
+        // Each container was started or let go, and never both.
+        for i in 0..n { assert began[i].is_some() != freed.contains(i) }
+    }
+}
+
+test "never stops before its dependents, and always ends" (seed: u64) {
+    let x = seed + 77
+    for _ in 0..40 {
+        let n = 1 + next(mut x, 12)
+        let rows: Vec<hemopod.docker.Container> = []
+        let needs: Vec<Vec<u64>> = []
+        for i in 0..n {
+            let mine: Vec<u64> = [d for d in 0..i if next(mut x, 4) == 0]
+            let c = box("s${i}", std.text.join(["s${d}:service_healthy:true" for d in mine], ","))
+            if next(mut x, 4) != 0 { c.state = "running" }
+            rows.push(c)
+            needs.push(mine)
+        }
+        let r = stops(rows)
+        let down: Vec<bool> = [!hemopod.model.is_up(c) for c in rows]
+        let rounds: u64 = 0
+        while !hemopod.order.over(r) {
+            assert rounds <= n
+            rounds += 1
+            let m = hemopod.order.step(mut r, 0)
+            for g in m.go {
+                let i = index(rows, g.0)
+                assert !down[i]
+                for u in 0..n { if needs[u].contains(i) { assert down[u] } }
+            }
+            for g in m.go { down[index(rows, g.0)] = true; hemopod.order.done(mut r, g.0, true, 0) }
+        }
+        for d in down { assert d }
+    }
+}
