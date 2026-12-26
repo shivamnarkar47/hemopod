@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.docker (Container, Act); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line
-// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
 // [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
@@ -32,6 +32,10 @@ pub struct Peek {
     pub back: u64
 }
 
+/// Whom an action is for: one container or all of one project, by `key_of`.
+@derive(Copy, Eq)
+pub enum Whom { Box(u64), Project(u64) }
+
 /// What the user did.
 @derive(Copy, Eq)
 pub enum Msg {
@@ -41,8 +45,8 @@ pub enum Msg {
     Close
     /// Starts the engine. A stop asks first.
     Engine(hemopod.desktop.Turn)
-    /// Starts the open container. Stop and restart ask first.
-    Do(hemopod.docker.Act)
+    /// Starts containers. Stop and restart ask first.
+    Do { act: hemopod.docker.Act, whom: Whom }
     Confirm
     Cancel
     /// Shows or hides the stopped containers of the project whose `key_of` this is.
@@ -88,16 +92,38 @@ pub enum Job {
     Measure(Vec<str>)
 }
 
+/// A container by its id. The name is for the user only.
+pub struct Target {
+    pub id: str
+    pub name: str
+}
+
+/// One action for the containers that were chosen when the user asked for it. None is ever added later.
+pub struct Errand {
+    pub act: hemopod.docker.Act
+    /// The project it is for, or "" when it is for one container.
+    pub project: str
+    pub targets: Vec<Target>
+}
+
 /// What waits for a yes.
-@derive(Copy, Eq)
 pub enum Ask {
-    Box(hemopod.docker.Act)
+    Boxes(Errand)
     EngineOff
+}
+
+/// The words of the question.
+pub struct Question {
+    pub verb: str
+    pub title: str
+    pub what: str
 }
 
 pub struct Busy {
     pub id: str
     pub act: hemopod.docker.Act
+    /// The engine did it, and the list does not show it yet.
+    pub done: bool = false
 }
 
 /// The newest `HISTORY` values, oldest first, and how many ever came.
@@ -155,8 +181,8 @@ pub struct State {
     /// The engine is on its way to this state.
     pub turning: Option<hemopod.desktop.Turn> = .None
     pub busy: Vec<Busy> = []
-    /// The result of the newest failed action or a lost container, or "". It stays readable while it leaves.
-    pub notice: str = ""
+    /// Failed actions and lost containers since the notice came up, oldest first. They stay readable while it leaves.
+    pub notices: Vec<str> = []
     pub noticed: bool = false
 
     pub gauges: Vec<Gauge> = []
@@ -205,11 +231,9 @@ pub fn gauge_of(s: State, id: str) -> Option<u64> {
     .None
 }
 
-/// True when `act` makes sense for the open container now.
-pub fn can(s: State, act: hemopod.docker.Act) -> bool {
-    if !s.open { return false }
-    let .Some(i) = picked_row(s) else { return false }
-    if !s.trouble.is_empty() || s.turning.is_some() || busy_with(s, s.picked).is_some() { return false }
+/// True when `act` makes sense for the container in row `i` now.
+pub fn can(s: State, act: hemopod.docker.Act, i: u64) -> bool {
+    if !s.trouble.is_empty() || s.turning.is_some() || busy_with(s, s.rows[i].id).is_some() { return false }
     let up = is_up(s.rows[i])
     match act {
         .Start => !up && s.rows[i].state != "removing"
@@ -217,6 +241,73 @@ pub fn can(s: State, act: hemopod.docker.Act) -> bool {
         .Restart => up
     }
 }
+
+/// True when `act` makes sense for at least one of these rows.
+pub fn can_any(s: State, act: hemopod.docker.Act, rows: Vec<u64>) -> bool {
+    for i in rows { if can(s, act, i) { return true } }
+    false
+}
+
+/// The first action that runs in these rows, and how many of them it runs for.
+pub fn working(s: State, rows: Vec<u64>) -> Option<(hemopod.docker.Act, u64)> {
+    let first: Option<hemopod.docker.Act> = .None
+    let n: u64 = 0
+    for i in rows {
+        let .Some(act) = busy_with(s, s.rows[i].id) else { continue }
+        if first is .None { first = .Some(act) }
+        if first == .Some(act) { n += 1 }
+    }
+    if first is .Some(act) { .Some((act, n)) } else { .None }
+}
+
+/// The containers of `whom` that `act` makes sense for now.
+priv fn targets_of(s: State, act: hemopod.docker.Act, whom: Whom) -> Vec<Target> {
+    let out: Vec<Target> = []
+    for i in 0..s.rows.len() {
+        let meant = match whom {
+            .Box(key) => key_of(s.rows[i].id) == key
+            .Project(key) => key_of(s.rows[i].project) == key
+        }
+        if meant && can(s, act, i) { out.push(Target { id: s.rows[i].id.clone(), name: s.rows[i].name.clone() }) }
+    }
+    out
+}
+
+priv fn project_of(s: State, id: str) -> str {
+    for c in s.rows { if c.id == id { return c.project.clone() } }
+    ""
+}
+
+/// The targets of `e` that it still makes sense for. A recreated container is another one.
+priv fn left_of(s: State, e: Errand) -> Vec<Target> {
+    let out: Vec<Target> = []
+    for t in e.targets {
+        for i in 0..s.rows.len() { if s.rows[i].id == t.id && can(s, e.act, i) { out.push(t.clone()) } }
+    }
+    out
+}
+
+/// The question about `s.ask` in words.
+pub fn question(s: State) -> Question {
+    match s.ask {
+        .EngineOff => {
+            let up = running(s)
+            Question { verb: "Stop", title: "Stop the Docker engine?", what: "This stops ${count(up)} and closes Docker Desktop. Containers with a restart policy come back when the engine starts." }
+        }
+        .Boxes(e) => {
+            let verb = if e.act == .Restart { "Restart" } else { "Stop" }
+            if !e.project.is_empty() {
+                let n = e.targets.len()
+                return Question { verb, title: "${verb} all of ${e.project}?", what: "This stops ${count(n)}. ${if n == 1 { "It stays" } else { "They stay" }} stopped until you start ${if n == 1 { "it" } else { "them" }} again. Other projects keep running." }
+            }
+            let what = if e.act == .Restart { "It is unavailable until it is up again. The other containers keep running." }
+                else { "It stays stopped until you start it again. The other containers keep running." }
+            Question { verb, title: "${verb} ${if e.targets.len() > 0 { e.targets[0].name.clone() } else { "" }}?", what }
+        }
+    }
+}
+
+priv fn count(n: u64) -> str { "${n} running ${if n == 1 { "container" } else { "containers" }}" }
 
 /// True when the engine can be sent to `turn` now.
 pub fn can_turn(s: State, turn: hemopod.desktop.Turn) -> bool {
@@ -229,12 +320,17 @@ pub fn running(s: State) -> u64 {
     n
 }
 
-/// True when a yes to `ask` still makes sense.
-priv fn allows(s: State, ask: Ask) -> bool {
-    match ask {
-        .Box(act) => can(s, act)
-        .EngineOff => can_turn(s, .Off)
+/// Keeps the question true to a new list: it loses the containers it no longer makes sense for, and goes away with the last.
+priv fn review(mut s: State) {
+    if !s.asking { return }
+    let left: Vec<Target> = []
+    match s.ask {
+        .EngineOff => { s.asking = can_turn(s, .Off); return }
+        .Boxes(e) => left = left_of(s, e)
     }
+    // The words stay as they were while the question leaves.
+    if left.len() == 0 { s.asking = false; return }
+    if s.ask is .Boxes(e) { s.ask = .Boxes(Errand { act: e.act, project: e.project.clone(), targets: left }) }
 }
 
 priv fn turn_to(mut s: State, turn: hemopod.desktop.Turn) {
@@ -289,15 +385,18 @@ priv fn close(mut s: State) {
 }
 
 priv fn tell(mut s: State, move text: str) {
-    s.notice = move text
+    if !s.noticed { s.notices = [] }
+    if !s.notices.contains(text) { s.notices.push(move text) }
     s.noticed = true
 }
 
-priv fn perform(mut s: State, act: hemopod.docker.Act) {
-    let id = s.picked.clone()
-    s.noticed = false
-    s.busy.push(Busy { id: id.clone(), act })
-    s.jobs.push(.Act { id, name: s.picked_name.clone(), act })
+priv fn perform(mut s: State, act: hemopod.docker.Act, targets: Vec<Target>) {
+    // A notice of actions that still run stays, so that a new one does not hide what failed.
+    if s.busy.len() == 0 { s.noticed = false }
+    for t in targets {
+        s.busy.push(Busy { id: t.id.clone(), act })
+        s.jobs.push(.Act { id: t.id.clone(), name: t.name.clone(), act })
+    }
 }
 
 /// Moves the splash on. True while there is something new to draw.
@@ -339,25 +438,31 @@ pub fn update(mut s: State, msg: Msg) {
             }
         }
         .Engine(turn) => {
-            if !can_turn(s, turn) { return }
+            if s.asking || !can_turn(s, turn) { return }
             if turn == .On { turn_to(mut s, turn); return }
             s.ask = .EngineOff
             s.asking = true
         }
-        .Do(act) => {
-            if !can(s, act) { return }
-            if act == .Start { perform(mut s, act); return }
-            s.ask = .Box(act)
+        .Do { act, whom } => {
+            if s.asking { return }
+            let targets = targets_of(s, act, whom)
+            if targets.len() == 0 { return }
+            if act == .Start { perform(mut s, act, targets); return }
+            let project = ""
+            if whom is .Project(_) { project = project_of(s, targets[0].id) }
+            s.ask = .Boxes(Errand { act, project, targets })
             s.asking = true
         }
         .Confirm => {
             if !s.asking { return }
             s.asking = false
-            if !allows(s, s.ask) { return }
+            let act: hemopod.docker.Act = .Stop
+            let left: Vec<Target> = []
             match s.ask {
-                .Box(act) => perform(mut s, act)
-                .EngineOff => turn_to(mut s, .Off)
+                .EngineOff => { if can_turn(s, .Off) { turn_to(mut s, .Off) }; return }
+                .Boxes(e) => { act = e.act; left = left_of(s, e) }
             }
+            if left.len() > 0 { perform(mut s, act, left) }
         }
     }
 }
@@ -403,14 +508,17 @@ priv fn remeasure(mut s: State) {
 pub fn apply(mut s: State, move news: News) -> bool {
     match move news {
         .Listed(rows) => {
-            if s.loaded && s.trouble.is_empty() && s.rows == rows { return false }
+            // This list shows what the finished actions did.
+            let settled = false
+            for b in s.busy { if b.done { settled = true } }
+            if settled { s.busy.retain { b => !b.done } }
+            if !settled && s.loaded && s.trouble.is_empty() && s.rows == rows { return false }
             s.groups = groups(rows)
             s.rows = move rows
             s.loaded = true
             s.trouble = ""
             follow(mut s)
-            // The question goes away when its answer no longer makes sense.
-            if s.asking && !allows(s, s.ask) { s.asking = false }
+            review(mut s)
             remeasure(mut s)
             true
         }
@@ -442,8 +550,9 @@ pub fn apply(mut s: State, move news: News) -> bool {
             true
         }
         .Acted { id, name, act, why } => {
+            // A container stays busy until the list shows the change, so that no second click gets in between.
             s.busy.retain { b => b.id != id }
-            if !why.is_empty() { tell(mut s, "Could not ${act.word()} ${name}: ${why}") }
+            if why.is_empty() { s.busy.push(Busy { id, act, done: true }) } else { tell(mut s, "Could not ${act.word()} ${name}: ${why}") }
             s.jobs.push(.Poll)
             true
         }

@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model
-// [OUTPUT]: provides tests of selection, questions, actions, groups, measurements, log following failure states and the splash clock
+// [OUTPUT]: provides tests of selection, questions, actions on one container and on a project, groups, measurements, log following failure states and the splash clock
 // [POS]: test sibling of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model_tests
@@ -17,13 +17,42 @@ priv fn opened() -> hemopod.model.State {
     s
 }
 
+priv fn one(act: hemopod.docker.Act, id: str) -> hemopod.model.Msg { .Do { act, whom: .Box(hemopod.model.key_of(id)) } }
+
+priv fn all(act: hemopod.docker.Act, project: str) -> hemopod.model.Msg { .Do { act, whom: .Project(hemopod.model.key_of(project)) } }
+
+priv fn boxed(id: str, project: str, state: str) -> hemopod.docker.Container {
+    let c = box(id, "${project}-${id}", state)
+    c.project = project.clone()
+    c
+}
+
+/// Three running and one stopped container in "shop", one running in "maps", and no page open.
+priv fn street() -> Vec<hemopod.docker.Container> {
+    [boxed("m1", "maps", "running"), boxed("s1", "shop", "running"), boxed("s2", "shop", "paused"), boxed("s3", "shop", "restarting"), boxed("s4", "shop", "exited")]
+}
+
+priv fn home() -> hemopod.model.State {
+    let s = hemopod.model.State {}
+    let _ = hemopod.model.apply(mut s, .Listed(street()))
+    s.jobs.clear()
+    s
+}
+
+/// The ids of the actions that wait for the background, in order.
+priv fn sent(s: hemopod.model.State) -> str {
+    let ids: Vec<str> = []
+    for j in s.jobs { if j is .Act { id, act, .. } { ids.push("${act.word()} ${id}") } }
+    std.text.join(ids, ", ")
+}
+
 priv fn line(text: str) -> hemopod.logs.Line { hemopod.logs.Line { text: text.clone(), err: false } }
 
 test "a closed page keeps its container for the way out" {
     let s = opened()
     assert s.open && s.picked_name == "web"
     hemopod.model.update(mut s, .Close)
-    assert !s.open && s.picked == "a1" && !hemopod.model.can(s, .Stop)
+    assert !s.open && s.picked == "a1"
     assert s.jobs[0] is .Watch(_)
 }
 
@@ -51,48 +80,50 @@ test "an unchanged list changes nothing on screen" {
 
 test "stop and restart run only after a yes" {
     let s = opened()
-    hemopod.model.update(mut s, .Do(.Stop))
+    hemopod.model.update(mut s, one(.Stop, "a1"))
     assert s.asking && s.jobs.len() == 0 && s.busy.len() == 0
     hemopod.model.update(mut s, .Cancel)
     hemopod.model.update(mut s, .Confirm)
     assert !s.asking && s.jobs.len() == 0
-    hemopod.model.update(mut s, .Do(.Restart))
+    hemopod.model.update(mut s, one(.Restart, "a1"))
     hemopod.model.update(mut s, .Confirm)
     assert s.jobs.len() == 1 && s.busy[0].act == .Restart
 }
 
 test "the question goes away when its container stopped or the engine fails" {
     let s = opened()
-    hemopod.model.update(mut s, .Do(.Stop))
+    hemopod.model.update(mut s, one(.Stop, "a1"))
     let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web", "exited"), box("b2", "db", "exited")]))
     s.jobs.clear()
     hemopod.model.update(mut s, .Confirm)
     assert !s.asking && s.jobs.len() == 0
     let t = opened()
-    hemopod.model.update(mut t, .Do(.Stop))
+    hemopod.model.update(mut t, one(.Stop, "a1"))
     let _ = hemopod.model.apply(mut t, .ListFailed { why: "slow", offline: false })
     assert !t.asking
 }
 
 test "a start runs at once" {
     let s = opened()
-    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
-    s.jobs.clear()
-    hemopod.model.update(mut s, .Do(.Start))
+    hemopod.model.update(mut s, one(.Start, "b2"))
     assert !s.asking && s.jobs.len() == 1
 }
 
 test "an action runs once until the engine answers" {
     let s = opened()
-    assert hemopod.model.can(s, .Stop) && hemopod.model.can(s, .Restart) && !hemopod.model.can(s, .Start)
-    hemopod.model.update(mut s, .Do(.Stop))
+    assert hemopod.model.can(s, .Stop, 0) && hemopod.model.can(s, .Restart, 0) && !hemopod.model.can(s, .Start, 0)
+    hemopod.model.update(mut s, one(.Stop, "a1"))
     hemopod.model.update(mut s, .Confirm)
     hemopod.model.update(mut s, .Confirm)
-    hemopod.model.update(mut s, .Do(.Restart))
+    hemopod.model.update(mut s, one(.Restart, "a1"))
     assert s.jobs.len() == 1 && s.busy.len() == 1 && !s.asking
     assert hemopod.model.apply(mut s, .Acted { id: "a1", name: "web", act: .Stop, why: "" })
-    assert s.busy.len() == 0 && !s.noticed
     assert s.jobs[1] is .Poll
+    // The old list still says "running": the container stays busy until a new one came.
+    hemopod.model.update(mut s, one(.Stop, "a1"))
+    assert !s.asking && s.busy.len() == 1 && !s.noticed
+    assert hemopod.model.apply(mut s, .Listed([box("a1", "web", "running"), box("b2", "db", "exited")]))
+    assert s.busy.len() == 0 && hemopod.model.can(s, .Stop, 0)
 }
 
 test "projects with a running container come first" {
@@ -131,11 +162,11 @@ test "a series keeps only its newest values" {
 
 test "a failed action says what failed and frees the container" {
     let s = opened()
-    hemopod.model.update(mut s, .Do(.Stop))
+    hemopod.model.update(mut s, one(.Stop, "a1"))
     hemopod.model.update(mut s, .Confirm)
     let _ = hemopod.model.apply(mut s, .Acted { id: "a1", name: "web", act: .Stop, why: "denied" })
-    assert s.notice == "Could not stop web: denied"
-    assert hemopod.model.can(s, .Stop)
+    assert s.notices[0] == "Could not stop web: denied"
+    assert hemopod.model.can(s, .Stop, 0)
 }
 
 test "a recreated container stays open under its new id" {
@@ -148,17 +179,17 @@ test "a recreated container stays open under its new id" {
 test "a removed container closes with a notice" {
     let s = opened()
     let _ = hemopod.model.apply(mut s, .Listed([box("b2", "db", "exited")]))
-    assert !s.open && s.noticed && s.notice == "web was removed"
+    assert !s.open && s.noticed && s.notices[0] == "web was removed"
 }
 
 test "a slow engine keeps the list and blocks actions, a stopped engine clears it" {
     let s = opened()
     let _ = hemopod.model.apply(mut s, .ListFailed { why: "slow", offline: false })
-    assert s.rows.len() == 2 && s.picked == "a1" && !hemopod.model.can(s, .Stop)
+    assert s.rows.len() == 2 && s.picked == "a1" && !hemopod.model.can(s, .Stop, 0)
     let _ = hemopod.model.apply(mut s, .ListFailed { why: "off", offline: true })
     assert s.rows.len() == 0 && !s.open && !s.loaded && s.gauges.len() == 0
     let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web", "running")]))
-    assert s.trouble == "" && s.loaded && s.notice == ""
+    assert s.trouble == "" && s.loaded && s.notices.len() == 0
 }
 
 test "log lines of another container are dropped" {
@@ -207,7 +238,7 @@ test "a failed engine start says why and allows another try" {
     let s = hemopod.model.State { local: true }
     hemopod.model.update(mut s, .Engine(.On))
     let _ = hemopod.model.apply(mut s, .Turned { turn: .On, why: "no file" })
-    assert s.notice == "Could not start the engine: no file" && hemopod.model.can_turn(s, .On)
+    assert s.notices[0] == "Could not start the engine: no file" && hemopod.model.can_turn(s, .On)
 }
 
 test "an engine elsewhere cannot be stopped from here" {
@@ -232,4 +263,142 @@ test "a skip goes to the way out and never back" {
     s.splash = 2.8
     hemopod.model.update(mut s, .Skip)
     assert s.splash == 2.8
+}
+
+test "a tile stops its container only after a yes, and starts one at once" {
+    let s = home()
+    hemopod.model.update(mut s, one(.Stop, "s1"))
+    assert s.asking && !s.open && sent(s) == "" && hemopod.model.question(s).title == "Stop shop-s1?"
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == "stop s1"
+    hemopod.model.update(mut s, one(.Start, "s4"))
+    assert !s.asking && !s.open && sent(s) == "stop s1, start s4"
+}
+
+test "a tile offers what its state permits" {
+    let s = home()
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("a", "p", "running"), boxed("b", "p", "paused"), boxed("c", "p", "restarting"), boxed("d", "p", "exited"), boxed("e", "p", "created"), boxed("f", "p", "removing")]))
+    for i in 0..3 { assert hemopod.model.can(s, .Stop, i) && !hemopod.model.can(s, .Start, i) }
+    for i in 3..5 { assert !hemopod.model.can(s, .Stop, i) && hemopod.model.can(s, .Start, i) }
+    assert !hemopod.model.can(s, .Stop, 5) && !hemopod.model.can(s, .Start, 5)
+}
+
+test "stop all asks with the project and the number, and leaves other projects alone" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Stop, "shop"))
+    let q = hemopod.model.question(s)
+    assert s.asking && sent(s) == "" && q.title == "Stop all of shop?" && q.what.contains("3 running containers")
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == "stop s1, stop s2, stop s3" && s.busy.len() == 3
+}
+
+test "start all starts the stopped containers of a project at once" {
+    let s = home()
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("m1", "maps", "exited"), boxed("s1", "shop", "exited"), boxed("s2", "shop", "created")]))
+    hemopod.model.update(mut s, all(.Start, "shop"))
+    assert !s.asking && sent(s) == "start s1, start s2"
+}
+
+test "a yes reaches only the containers it was asked for" {
+    let s = home()
+    hemopod.model.update(mut s, one(.Stop, "s1"))
+    // Another page opens in the state, rows move, and a new container takes the first place.
+    s.picked = "m1"
+    s.picked_name = "maps-m1"
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("a0", "shop", "running"), boxed("m1", "maps", "running"), boxed("s1", "shop", "running")]))
+    assert s.asking && hemopod.model.question(s).title == "Stop shop-s1?"
+    // A second request cannot swap the target of an open question.
+    hemopod.model.update(mut s, one(.Stop, "m1"))
+    hemopod.model.update(mut s, all(.Stop, "maps"))
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == "stop s1"
+}
+
+test "a container recreated under the same name is not the one asked about" {
+    let s = home()
+    hemopod.model.update(mut s, one(.Stop, "s1"))
+    let again = boxed("s9", "shop", "running")
+    again.name = "shop-s1"
+    let _ = hemopod.model.apply(mut s, .Listed([again]))
+    hemopod.model.update(mut s, .Confirm)
+    assert !s.asking && sent(s) == ""
+}
+
+test "stop all skips what stopped or vanished meanwhile and takes in nothing new" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Stop, "shop"))
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("s0", "shop", "running"), boxed("s1", "shop", "exited"), boxed("s3", "shop", "running"), boxed("s4", "shop", "running")]))
+    assert s.asking && hemopod.model.question(s).what.contains("1 running container.")
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == "stop s3"
+}
+
+test "a yes skips a container that stopped without a new question" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Stop, "shop"))
+    s.rows[1].state = "exited"
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == "stop s2, stop s3"
+}
+
+test "a question whose last container stopped goes away and keeps its words" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Stop, "maps"))
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("m1", "maps", "exited")]))
+    assert !s.asking && hemopod.model.question(s).title == "Stop all of maps?"
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == ""
+}
+
+test "each container is busy by itself and gets no action twice" {
+    let s = home()
+    hemopod.model.update(mut s, one(.Stop, "s1"))
+    hemopod.model.update(mut s, .Confirm)
+    assert hemopod.model.busy_with(s, "s1") == .Some(.Stop) && hemopod.model.busy_with(s, "s2") is .None
+    hemopod.model.update(mut s, one(.Stop, "s1"))
+    assert !s.asking
+    hemopod.model.update(mut s, all(.Stop, "shop"))
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == "stop s1, stop s2, stop s3"
+    assert hemopod.model.working(s, [1, 2, 3, 4]) == .Some((.Stop, 3)) && !hemopod.model.can_any(s, .Stop, [1, 2, 3, 4])
+    hemopod.model.update(mut s, all(.Stop, "shop"))
+    assert !s.asking && hemopod.model.can_any(s, .Stop, [0])
+}
+
+test "every failure of a group is shown, and the rest goes on" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Stop, "shop"))
+    hemopod.model.update(mut s, .Confirm)
+    let _ = hemopod.model.apply(mut s, .Acted { id: "s1", name: "shop-s1", act: .Stop, why: "denied" })
+    let _ = hemopod.model.apply(mut s, .Acted { id: "s2", name: "shop-s2", act: .Stop, why: "" })
+    let _ = hemopod.model.apply(mut s, .Acted { id: "s3", name: "shop-s3", act: .Stop, why: "slow" })
+    assert s.noticed && s.notices.len() == 2 && s.notices[0] == "Could not stop shop-s1: denied" && s.notices[1] == "Could not stop shop-s3: slow"
+    assert hemopod.model.busy_with(s, "s1") is .None && hemopod.model.busy_with(s, "s2") == .Some(.Stop)
+    // After a dismissal the next failure starts a new notice.
+    hemopod.model.update(mut s, .Dismiss)
+    let _ = hemopod.model.apply(mut s, .Acted { id: "m1", name: "maps-m1", act: .Stop, why: "no" })
+    assert s.notices.len() == 1 && s.notices[0] == "Could not stop maps-m1: no"
+}
+
+test "a new action hides an old notice only when nothing else runs" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Stop, "shop"))
+    hemopod.model.update(mut s, .Confirm)
+    let _ = hemopod.model.apply(mut s, .Acted { id: "s1", name: "shop-s1", act: .Stop, why: "denied" })
+    hemopod.model.update(mut s, one(.Start, "s4"))
+    assert s.noticed
+    s.busy.clear()
+    hemopod.model.update(mut s, one(.Start, "s4"))
+    assert !s.noticed
+}
+
+test "a group of any size reaches the background whole" {
+    let s = hemopod.model.State {}
+    let rows: Vec<hemopod.docker.Container> = []
+    for i in 0..300 { rows.push(boxed("c${i}", "big", "running")) }
+    let _ = hemopod.model.apply(mut s, .Listed(rows))
+    s.jobs.clear()
+    hemopod.model.update(mut s, all(.Stop, "big"))
+    hemopod.model.update(mut s, .Confirm)
+    assert s.jobs.len() == 300 && s.busy.len() == 300
 }

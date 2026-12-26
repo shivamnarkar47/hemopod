@@ -5,6 +5,11 @@
 namespace hemopod.view
 
 priv const ASK_W: f32 = 400.0
+/// Lines a notice shows at most, and the height of each.
+priv const NOTICES: u64 = 4
+priv const NOTICE_ROW: f32 = 20.0
+/// Width a notice needs beside its text: the button, the padding and the room to the window's edges.
+priv const NOTICE_REST: f32 = 170.0
 /// The keyboard goes only to what shows, so the question starts with a trace of itself.
 priv const SEEN: f32 = 0.02
 
@@ -31,8 +36,8 @@ priv fn page(s: hemopod.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: f
         v.stack("shell", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: shell }) { mut v =>
             if from is .Some(t) && p < 0.25 && hemopod.model.picked_row(s) is .Some(i) {
                 let face = v.style(ui.Style { opacity: 1.0 - p / 0.25 })
-                v.col("face", ui.Box { w: .Fixed(t.w), h: .Fixed(t.h), gap: 5.0, style: face, pad: hemopod.home.TILE_PAD }) { mut v =>
-                    hemopod.home.tile_face(s, s.rows[i], k, mut v)
+                v.col("face", ui.Box { w: .Fixed(t.w), h: .Fixed(t.h), gap: hemopod.home.TILE_GAP, style: face, pad: hemopod.home.TILE_PAD }) { mut v =>
+                    hemopod.home.tile_face(s, s.rows[i], i, k, mut v)
                 }
             }
             let inside = v.style(ui.Style { opacity: in_view })
@@ -47,12 +52,7 @@ priv fn page(s: hemopod.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: f
 
 priv fn ask(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let scrim = v.style(ui.Style { overlay: true, blocks_input: s.asking, bg: .Some(hemopod.theme.scrim(0.7 * hemopod.parts.clamp(a, 0.0, 1.0))) })
-    let up = hemopod.model.running(s)
-    let (verb, whom, what) = match s.ask {
-        .Box(.Restart) => ("Restart", s.picked_name.clone(), "It is unavailable until it is up again. The other containers keep running.")
-        .Box(_) => ("Stop", s.picked_name.clone(), "It stays stopped until you start it again. The other containers keep running.")
-        .EngineOff => ("Stop", "the Docker engine", "This stops ${up} running ${if up == 1 { "container" } else { "containers" }} and closes Docker Desktop. Containers with a restart policy come back when the engine starts.")
-    }
+    let q = hemopod.model.question(s)
     v.stack("ask", ui.Box { w: .Fixed(w), h: .Fixed(h), style: scrim }) { mut v =>
         v.rect("behind", ui.Box { w: .Fill, h: .Fill })
         if s.asking { v.on_click(.Cancel) }
@@ -66,12 +66,12 @@ priv fn ask(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Loo
             v.col("panel", ui.Box { w: .Fixed(ASK_W), gap: 8.0, style: panel }) { mut v =>
                 v.describe_dialog()
                 if s.asking { v.key(.Escape, ui.Mods {}, .Cancel) }
-                v.text("title", "${verb} ${whom}?", k.head)
-                v.text_box("what", what, .Fill, .Hug, k.muted)
+                v.text("title", q.title, k.head)
+                v.text_box("what", q.what, .Fill, .Hug, k.muted)
                 v.spacer("s", .Fill, .Fixed(8.0))
                 v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
                     hemopod.parts.button(mut v, "cancel", "Cancel", .Quiet, true, .Cancel)
-                    hemopod.parts.button(mut v, "yes", verb, .Danger, true, .Confirm)
+                    hemopod.parts.button(mut v, "yes", q.verb, .Danger, true, .Confirm)
                 }
             }
         }
@@ -82,14 +82,30 @@ priv fn ask(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Loo
 // Window
 // ----------------------------------------------------------------------------
 
-priv fn notice(s: hemopod.model.State, a: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+/// The newest lines, and how many more there are.
+priv fn notice(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let bar = v.style(ui.Style {
         bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, opacity: hemopod.parts.clamp(a, 0.0, 1.0)
         pad: ui.Insets { left: 16.0, top: 6.0, right: 6.0, bottom: 6.0, specified: true }, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4
     })
-    v.row("notice_at", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: h - 24.0 - 46.0 * a, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+    let all = s.notices.len()
+    let from = if all > NOTICES { all - NOTICES } else { 0 }
+    // A long line wraps, so the height follows from the width of the text.
+    let most = std.num.max(w - NOTICE_REST, 100.0)
+    let rows: f32 = if from > 0 { 1.0 } else { 0.0 }
+    let wide: f32 = 0.0
+    for i in from..all {
+        let one = v.measure_text(s.notices[i], ui.Font.sized(13.0, ui.FACE_REGULAR))
+        wide = std.num.max(wide, std.num.min(one + 1.0, most))
+        rows = rows + 1.0 + (one / most).to_u64().to_f32()
+    }
+    let tall = 46.0 + (std.num.max(rows, 1.0) - 1.0) * NOTICE_ROW
+    v.row("notice_at", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: h - 24.0 - tall * a, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         v.row("notice", ui.Box { w: .Hug, align: .Center, gap: 12.0, style: bar }) { mut v =>
-            v.text("text", s.notice, k.body)
+            v.col("texts", ui.Box { w: .Fixed(wide) }) { mut v =>
+                for i in from..all { v.text("line ${i}", s.notices[i], k.body) }
+                if from > 0 { v.text("more", "and ${from} more", k.muted) }
+            }
             hemopod.parts.button(mut v, "dismiss", "Dismiss", .Quiet, true, .Dismiss)
         }
     }
@@ -117,7 +133,7 @@ pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
             v.rect("dim", ui.Box { h: .Fill, style: dim })
             page(s, p, hemopod.home.spot(s, plan), w, h, k, mut v)
         }
-        if n > 0.0 { notice(s, n, h, k, mut v) }
+        if n > 0.0 { notice(s, n, w, h, k, mut v) }
         if s.asking || a > 0.0 { ask(s, a, w, h, k, mut v) }
     }
     if s.open && !s.asking { v.key(.Escape, ui.Mods {}, .Close) }

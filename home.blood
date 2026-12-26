@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.model (State, groups, gauges); hemopod.board; hemopod.parts; hemopod.theme; hemopod.words
-// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, spot(state, plan)
-// [POS]: the home page: this PC on top, then the containers by project. view.blood lays the page of one container over it.
+// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, TILE_PAD, TILE_GAP, spot(state, plan)
+// [POS]: the home page: this PC on top, then the containers by project, each with its stop or start. view.blood lays the page of one container over it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.home
 
@@ -151,15 +151,19 @@ priv fn remark(s: hemopod.model.State, c: hemopod.docker.Container) -> (str, boo
     ("", false)
 }
 
-/// The inside of a tile. The page that grows out of a tile starts with the same face.
-pub fn tile_face(s: hemopod.model.State, c: hemopod.docker.Container, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+/// The inside of the tile of row `i`. The page that grows out of a tile starts with the same face.
+pub fn tile_face(s: hemopod.model.State, c: hemopod.docker.Container, i: u64, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let (word, fault) = remark(s, c)
-    v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+    let act: hemopod.docker.Act = if hemopod.model.is_up(c) { .Stop } else { .Start }
+    v.row("top", ui.Box { h: .Fixed(hemopod.parts.SIGN), align: .Center, gap: 8.0 }) { mut v =>
         v.text("name", hemopod.words.short_name(c.name, c.project), k.strong)
         v.space()
         if !word.is_empty() && hemopod.model.is_up(c) { v.text("word", word, if fault { k.bad } else { k.warn }) }
+        // Once a page is on its way over the tiles, a second click must not reach them.
+        let on = !s.open && hemopod.model.can(s, act, i)
+        hemopod.parts.sign(mut v, act, "${if act == .Stop { "Stop" } else { "Start" }} ${c.name}", on, .Do { act, whom: .Box(hemopod.model.key_of(c.id)) })
     }
-    v.row("figures", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+    v.row("figures", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
         if !hemopod.model.is_up(c) {
             v.text("status", if word == "exited" { c.status.clone() } else { word }, k.muted)
         } else if hemopod.model.gauge_of(s, c.id) is .Some(g) && s.gauges[g].memory.count > 0 {
@@ -172,7 +176,8 @@ pub fn tile_face(s: hemopod.model.State, c: hemopod.docker.Container, k: hemopod
     }
 }
 
-pub const TILE_PAD: ui.Insets = ui.Insets { left: 14.0, top: 11.0, right: 14.0, bottom: 10.0, specified: true }
+pub const TILE_PAD: ui.Insets = ui.Insets { left: 14.0, top: 7.0, right: 8.0, bottom: 9.0, specified: true }
+pub const TILE_GAP: f32 = 3.0
 
 priv fn tiles(s: hemopod.model.State, p: Plan, which: Vec<u64>, top: f32, dim: f32, hide: bool, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let rows = (which.len() + p.cols - 1) / p.cols
@@ -189,8 +194,8 @@ priv fn tiles(s: hemopod.model.State, p: Plan, which: Vec<u64>, top: f32, dim: f
                         bg: .Some(hemopod.theme.surface()), hover_bg: .Some(hemopod.theme.raised()), pressed_bg: .Some(hemopod.theme.pressed())
                         radius: hemopod.theme.CORNER, animate: true, clip_children: true, opacity: if gone { 0.0 } else { dim }, transition: if gone { .Snap } else { .Inherit }
                     })
-                    v.col(c.id, ui.Box { w: .Fixed(p.tile_w), h: .Fixed(hemopod.board.TILE_H), gap: 5.0, style, pad: TILE_PAD }) { mut v =>
-                        tile_face(s, c, k, mut v)
+                    v.col(c.id, ui.Box { w: .Fixed(p.tile_w), h: .Fixed(hemopod.board.TILE_H), gap: TILE_GAP, style, pad: TILE_PAD }) { mut v =>
+                        tile_face(s, c, which[n], k, mut v)
                     }
                     v.on_click(.Open(hemopod.model.key_of(c.id)))
                 }
@@ -219,25 +224,31 @@ priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod
     let live = s.groups[gi].live.len()
     let idle = s.groups[gi].idle.len()
     let open = s.unfolded.contains(s.groups[gi].name)
+    let all = s.groups[gi].live.clone()
+    for i in s.groups[gi].idle { all.push(i) }
+    let work = hemopod.model.working(s, all)
     v.col(s.groups[gi].name, ui.Box { h: .Fixed(sec.h) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(hemopod.board.HEAD_H), align: .Center, gap: 10.0 }) { mut v =>
             v.text("name", s.groups[gi].name, k.head)
             v.text("live", if live == 0 { "not running" } else { "${live} running" }, k.muted)
+            if work is .Some((act, n)) { v.text("work", "${n} ${act.doing()}", k.warn) }
             v.space()
             if sum_of(s, s.groups[gi]) is .Some((cpu, memory)) {
                 v.text("sum", "${hemopod.words.percent(cpu)} CPU   ${hemopod.words.size(memory.to_u64())}", k.muted)
+            }
+            let whom = hemopod.model.Whom.Project(hemopod.model.key_of(s.groups[gi].name))
+            if live > 0 {
+                hemopod.parts.small_button(mut v, "stop", "Stop all", !s.open && hemopod.model.can_any(s, .Stop, s.groups[gi].live), .Do { act: .Stop, whom })
+            } else {
+                hemopod.parts.small_button(mut v, "start", "Start all", !s.open && hemopod.model.can_any(s, .Start, s.groups[gi].idle), .Do { act: .Start, whom })
             }
         }
         v.col("live_tiles", ui.Box { h: .Fixed(hemopod.board.block(live, p.cols)) }) { mut v =>
             tiles(s, p, s.groups[gi].live, sec.top + hemopod.board.HEAD_H, 1.0, hide, k, mut v)
         }
         if idle > 0 {
-            let link = v.style(ui.Style {
-                font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(hemopod.theme.muted()), hover_color: .Some(hemopod.theme.text())
-                bg: .Some(ui.Color.clear()), hover_bg: .Some(hemopod.theme.surface()), radius: hemopod.theme.CORNER, pad: ui.Insets.xy(14.0, 5.0), animate: true
-            })
             v.row("fold", ui.Box { h: .Fixed(hemopod.board.FOLD_H) }) { mut v =>
-                v.button_box("toggle", if open { "Hide ${idle} stopped" } else { "Show ${idle} stopped" }, .Hug, .Fixed(26.0), link, .Fold(hemopod.model.key_of(s.groups[gi].name)))
+                hemopod.parts.small_button(mut v, "toggle", if open { "Hide ${idle} stopped" } else { "Show ${idle} stopped" }, true, .Fold(hemopod.model.key_of(s.groups[gi].name)))
             }
             if sec.idle_h > 0.5 {
                 let clip = v.style(ui.Style { clip_children: true })

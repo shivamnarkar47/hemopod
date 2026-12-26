@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.model (Msg, Pane, Peek, Graph, Series); hemopod.theme; hemopod.board.lerp; ui.canvas
-// [OUTPUT]: provides glide, scroller, graph, meter, button, Tone
+// [INPUT]: depends on hemopod.model (Msg, Pane, Peek, Graph, Series); hemopod.docker.Act; hemopod.theme; hemopod.board.lerp; ui.canvas
+// [OUTPUT]: provides glide, scroller, graph, meter, button, small_button, sign, SIGN, Tone
 // [POS]: the moving parts that home.blood, detail.blood and view.blood share
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.parts
@@ -140,5 +140,51 @@ pub fn button(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, tone: Ton
     } else {
         v.text_box(key, label, .Hug, .Fixed(34.0), look)
         v.describe(ui.DISABLED, "")
+    }
+}
+
+/// A flat button for headings and lines. Its text lights up under the pointer.
+pub fn small_button(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, on: bool, msg: hemopod.model.Msg) {
+    let look = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(hemopod.theme.muted()), hover_color: if on { .Some(hemopod.theme.text()) } else { .None }
+        bg: .Some(ui.Color.clear()), hover_bg: if on { .Some(hemopod.theme.surface()) } else { .None }
+        radius: hemopod.theme.CORNER, opacity: if on { 1.0 } else { 0.4 }, pad: ui.Insets.xy(14.0, 5.0), animate: true
+    })
+    if on {
+        v.button_box(key, label, .Hug, .Fixed(26.0), look, msg)
+    } else {
+        v.text_box(key, label, .Hug, .Fixed(26.0), look)
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+/// Side of a `sign`, and of the shape in it.
+pub const SIGN: f32 = 26.0
+priv const SHAPE: f32 = 9.0
+
+/// A square button with the stop or the start sign, for a tile that is a button itself.
+/// While `on` is false it is dimmed but still takes its click, or the click would reach the tile. The model drops the message.
+pub fn sign(mut v: ui.View<hemopod.model.Msg>, act: hemopod.docker.Act, label: str, on: bool, msg: hemopod.model.Msg) {
+    // Each sign has its own name, so that a press on one never ends as a click on the other.
+    v.stack(act.word(), ui.Box { w: .Fixed(SIGN), h: .Fixed(SIGN) }) { mut v =>
+        let lit = on && v.is_hovered(v.scope_id().child("action"))
+        let look = v.style(ui.Style {
+            font: ui.Font.sized(0.0, ui.FACE_REGULAR), bg: .Some(ui.Color.clear()), hover_bg: if on { .Some(hemopod.theme.pressed()) } else { .None }
+            pressed_bg: if on { .Some(hemopod.theme.line()) } else { .None }, radius: hemopod.theme.CORNER, animate: true
+        })
+        v.button_box("action", label, .Fill, .Fill, look, msg)
+        let ink = if !lit { hemopod.theme.muted() } else if act == .Stop { hemopod.theme.danger() } else { hemopod.theme.good() }
+        let inset = (SIGN - SHAPE) * 0.5
+        v.col("over", ui.Box { style: v.style(ui.Style { opacity: if on { 1.0 } else { 0.35 }, pad: ui.Insets.all(if act == .Stop { inset } else { 0.0 }) }) }) { mut v =>
+            v.decorative()
+            if act == .Stop {
+                v.rect("shape", ui.Box { w: .Fixed(SHAPE), h: .Fixed(SHAPE), style: v.style(ui.Style { bg: .Some(ink), radius: 1.0 }) })
+            } else {
+                v.canvas("shape", ui.Size { w: SIGN, h: SIGN }) { mut c, _t =>
+                    let x = inset + 1.0
+                    c.tri_solid(ui.canvas.Pt.new(x, inset - 0.5), ui.canvas.Pt.new(x + SHAPE, SIGN * 0.5), ui.canvas.Pt.new(x, inset + SHAPE + 0.5), ink, 0)
+                }
+            }
+        }
     }
 }

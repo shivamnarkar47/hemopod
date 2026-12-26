@@ -16,13 +16,13 @@ directory:
 
 members:
   main.blood: window entry `hemopod.main`; forks the background tasks, moves News into the state every 100 ms, ends the tasks on close
-  model.blood: view state and every rule that changes it; projects, open page, question before a stop, graph samples; pure, no I/O
+  model.blood: view state and every rule that changes it; projects, open page, actions on one container or a project, question with fixed targets before a stop, graph samples; pure, no I/O
   view.blood: puts the window together; grows the page of a container from its tile, draws the question and the notice, lays the splash over all
   splash.blood: opening animation of 2.9 s; a drop falls, turns into the whale, its pulse and the name appear; click, Esc, Enter or Space ends it
   splash_shape.blood: outlines of drop and whale with matching points, and their triangles; made by icon/shape.mjs
-  home.blood: home page; CPU, memory and disk of this PC, then the containers by project
+  home.blood: home page; CPU, memory and disk of this PC, then the containers by project, with stop and start on each tile and heading
   detail.blood: page of one container; its project, actions, CPU and memory graphs, wrapped log
-  parts.blood: spring scroller, graph, meter and button that the pages share
+  parts.blood: spring scroller, graph, meter and buttons that the pages share
   board.blood: geometry of the home page as plain numbers; also gives view.blood the tile a page grows from
   theme.blood: colours, springs and text styles
   words.blood: percentages, sizes, short container names and ports as text
@@ -37,7 +37,7 @@ members:
   board_tests.blood: column, section height and tile place tests
   docker_tests.blood: reply, ordering, measurement, error and DOCKER_HOST tests on canned replies
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
-  model_tests.blood: selection, question, action, project, measurement, log following, engine failure and splash clock tests
+  model_tests.blood: selection, question, action, group action, project, measurement, log following, engine failure and splash clock tests
   words_tests.blood: figure and name wording tests
   README.md: what hemopod is, how to install and build it, for people
   LICENSE: MIT
