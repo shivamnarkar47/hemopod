@@ -1,5 +1,5 @@
 # [INPUT]: depends on curl.exe; the Blood release on GitHub; Visual Studio with its C++ tools
-# [OUTPUT]: provides Blood 0.0.22 where dev.ps1 looks for it, and the MSVC paths for the later steps of the job
+# [OUTPUT]: provides Blood 0.0.22 where dev.ps1 looks for it, and the MSVC and LLVM paths for the later steps of the job
 # [POS]: run by .github/workflows/windows.yml. Dir keeps the downloads between runs; they are verified every time.
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 param([Parameter(Mandatory)][string]$Dir)
@@ -40,3 +40,8 @@ foreach ($line in $lines) {
     $name, $value = $line -split '=', 2
     if ($name -and [Environment]::GetEnvironmentVariable($name) -ne $value) { [IO.File]::AppendAllText($env:GITHUB_ENV, "$name=$value`n") }
 }
+
+# The clang of Visual Studio comes first on that path, and cannot build WebAssembly for the website.
+$llvm = "$env:ProgramFiles\LLVM\bin"
+foreach ($tool in 'clang.exe', 'wasm-ld.exe') { if (-not (Test-Path "$llvm\$tool")) { throw "$llvm\$tool is missing" } }
+[IO.File]::AppendAllText($env:GITHUB_ENV, "BLOOD_CC=$llvm\clang.exe`nBLOOD_WASM_LD=$llvm\wasm-ld.exe`n")
