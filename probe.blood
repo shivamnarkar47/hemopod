@@ -72,8 +72,9 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
     let targets = std.sync.Channel.unbounded<Vec<str>>()
     let turns = std.sync.Channel.unbounded<hemopod.desktop.Turn>()
     let calls = std.sync.Channel.unbounded<hemopod.round.Call>()
-    // Nothing here cleans up, so nobody reads this one.
+    // Nothing here cleans up or opens a browser, so nobody reads these two.
     let chores = std.sync.Channel.unbounded<hemopod.disk.Chore>()
+    let trips = std.sync.Channel.unbounded<str>()
     let steps = std.sync.Channel.unbounded<hemopod.round.Step>()
     scope {
         let polls = fork { hemopod.work.poll_loop(news, poke) }
@@ -88,7 +89,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
         let left = !then.is_empty()
         let shown: u64 = 0
         while left || s.busy.len() > 0 {
-            for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, move job) }
+            for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, move job) }
             if left && (std.sys.Clock.now() - start) / 1_000_000 >= ms {
                 left = false
                 if then == "quit" { break }
@@ -126,6 +127,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
     std.sync.Channel.release(move turns)
     std.sync.Channel.release(move calls)
     std.sync.Channel.release(move chores)
+    std.sync.Channel.release(move trips)
     std.sync.Channel.release(move steps)
     out
 }

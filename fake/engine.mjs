@@ -45,7 +45,7 @@ const crowd = () => {
   rows[4].Status = 'Up 5 minutes (unhealthy)';
   rows[9].State = 'restarting';
   rows[17].State = 'paused';
-  rows[2].Ports = [5432, 5433].map((p) => ({ PrivatePort: p, PublicPort: p, Type: 'tcp' }));
+  rows[2].Ports = ['0.0.0.0', '::'].map((IP) => ({ IP, PrivatePort: 5432, PublicPort: 5432, Type: 'tcp' }));
   return [...rows, container(90, null, 'registry', 'running', [{ PrivatePort: 5000, PublicPort: 5000, Type: 'tcp' }]), container(91, null, 'hello', 'exited'), ...projects()];
 };
 

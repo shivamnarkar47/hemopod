@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model (Msg, Pane, Peek, Graph, Series); hemopod.docker.Act; hemopod.theme; hemopod.board.lerp; ui.canvas
-// [OUTPUT]: provides glide, scroller, graph, meter, button, small_button, sign, SIGN, Tone
+// [OUTPUT]: provides glide, scroller, graph, meter, button, small_button, port, sign, SIGN, Tone
 // [POS]: the moving parts that home.blood, detail.blood and view.blood share
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.parts
@@ -136,7 +136,7 @@ pub fn button(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, tone: Ton
         font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(hemopod.theme.text())
     })
     if on {
-        v.button_box(key, label, .Hug, .Fixed(34.0), look, msg)
+        v.button_box(key, label, .Hug, .Fixed(34.0), look, msg.clone())
     } else {
         v.text_box(key, label, .Hug, .Fixed(34.0), look)
         v.describe(ui.DISABLED, "")
@@ -151,11 +151,21 @@ pub fn small_button(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, on:
         radius: hemopod.theme.CORNER, opacity: if on { 1.0 } else { 0.4 }, pad: ui.Insets.xy(14.0, 5.0), animate: true
     })
     if on {
-        v.button_box(key, label, .Hug, .Fixed(26.0), look, msg)
+        v.button_box(key, label, .Hug, .Fixed(26.0), look, msg.clone())
     } else {
         v.text_box(key, label, .Hug, .Fixed(26.0), look)
         v.describe(ui.DISABLED, "")
     }
+}
+
+/// A published port that a click opens in the browser or copies. `text` is what it shows.
+pub fn port(mut v: ui.View<hemopod.model.Msg>, l: hemopod.links.Link, text: str, key: u64) {
+    let on = !(l.way is .Nothing)
+    let look = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(if on { hemopod.theme.text() } else { hemopod.theme.muted() })
+        hover_bg: if on { .Some(hemopod.theme.line()) } else { .None }, radius: hemopod.theme.CORNER, pad: ui.Insets.xy(4.0, 0.0), animate: true
+    })
+    if on { v.button_box(l.label, text, .Hug, .Fixed(16.0), look, .Port { key, outside: l.outside }) } else { v.text_box(l.label, text, .Hug, .Fixed(16.0), look) }
 }
 
 /// Side of a `sign`, and of the shape in it.
@@ -172,7 +182,7 @@ pub fn sign(mut v: ui.View<hemopod.model.Msg>, act: hemopod.docker.Act, label: s
             font: ui.Font.sized(0.0, ui.FACE_REGULAR), bg: .Some(ui.Color.clear()), hover_bg: if on { .Some(hemopod.theme.pressed()) } else { .None }
             pressed_bg: if on { .Some(hemopod.theme.line()) } else { .None }, radius: hemopod.theme.CORNER, animate: true
         })
-        v.button_box("action", label, .Fill, .Fill, look, msg)
+        v.button_box("action", label, .Fill, .Fill, look, msg.clone())
         let ink = if !lit { hemopod.theme.muted() } else if act == .Stop { hemopod.theme.danger() } else { hemopod.theme.good() }
         let inset = (SIGN - SHAPE) * 0.5
         v.col("over", ui.Box { style: v.style(ui.Style { opacity: if on { 1.0 } else { 0.35 }, pad: ui.Insets.all(if act == .Stop { inset } else { 0.0 }) }) }) { mut v =>

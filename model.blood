@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line; hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found)
+// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line; hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
 // [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id)
 // [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -11,6 +11,8 @@ pub const SAMPLE_S: u64 = 2
 /// Seconds the splash takes, and when it starts to give way to the page behind it.
 pub const SPLASH_S: f32 = 2.9
 pub const SPLASH_OUT_S: f32 = 2.4
+/// Seconds a short word stays.
+priv const HINT_S: f32 = 2.5
 /// A slow frame moves the splash on by this much at most, so that no part of it is lost.
 priv const TICK_MOST_S: f32 = 0.05
 
@@ -37,7 +39,7 @@ pub struct Peek {
 pub enum Whom { Box(u64), Project(u64) }
 
 /// What the user did.
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     /// Opens the page of the container whose `key_of` this is.
     Open(u64)
@@ -59,6 +61,14 @@ pub enum Msg {
     Skip
     /// Something on the cleanup page.
     Clean(hemopod.cleanup.Act)
+    /// Opens or copies the published port `outside` of the container whose `key_of` this is.
+    Port { key: u64, outside: u64 }
+    /// Copies every line of the open log.
+    CopyLog
+    /// Typed in the search field of the home page.
+    Filter(str)
+    /// Sends the keyboard to that field. main.blood does it.
+    Find
 }
 
 /// Resource use of one container. `cores` is `.None` until two readings exist.
@@ -84,6 +94,10 @@ pub enum News {
     /// How the start or stop of a project moves on.
     Ordered(Vec<hemopod.order.Word>)
     Disk(hemopod.disk.Found)
+    /// The browser did not open: `why`.
+    Unopened(str)
+    /// The clipboard took the text, or it did not. `said` tells the user what was copied.
+    Copied { said: str, ok: bool }
 }
 
 /// What a background task has to do.
@@ -98,6 +112,10 @@ pub enum Job {
     /// Starts or stops a project in its order.
     Order(hemopod.order.Round)
     Clean(hemopod.disk.Chore)
+    /// Opens this address in the browser.
+    Browse(str)
+    /// Puts `text` on the clipboard. Only the window thread can.
+    Copy { text: str, said: str }
 }
 
 /// A container by its id. The name is for the user only.
@@ -208,6 +226,13 @@ pub struct State {
     pub log_up: f32 = 0.0
     pub look: Option<Peek> = .None
     pub clean: hemopod.cleanup.Page = hemopod.cleanup.Page {}
+
+    /// The search on the home page, and what it leaves of `groups`.
+    pub filter: str = ""
+    pub shown: Vec<Group> = []
+    /// A short word that leaves by itself, and the seconds it still has.
+    pub hint: str = ""
+    pub hint_s: f32 = 0.0
 
     /// Work the caller takes out and hands to the background.
     pub jobs: Vec<Job> = []
@@ -432,6 +457,10 @@ priv fn perform(mut s: State, act: hemopod.docker.Act, project: str, targets: Ve
 
 /// Moves the splash on. True while there is something new to draw.
 pub fn tick(mut s: State, seconds: f32) -> bool {
+    if s.hint_s > 0.0 {
+        s.hint_s = std.num.max(s.hint_s - seconds, 0.0)
+        if s.hint_s <= 0.0 { return true }
+    }
     if !splashing(s) { return false }
     s.splash = s.splash + std.num.min(seconds, TICK_MOST_S)
     true
@@ -453,6 +482,7 @@ pub fn update(mut s: State, msg: Msg) {
         .Skip => s.splash = std.num.max(s.splash, SPLASH_OUT_S)
         .Look(p) => s.look = p
         .Cancel => s.asking = false
+        .Find => {}
         .Scroll { pane, to } => {
             match pane {
                 .Home => s.home_y = to
@@ -487,6 +517,8 @@ pub fn update(mut s: State, msg: Msg) {
         }
         .Do { act, whom } => {
             if s.asking || s.clean.open { return }
+            // A search hides part of a project, and a click must not reach what is hidden.
+            if whom is .Project(_) && !s.filter.is_empty() { return }
             let targets = targets_of(s, act, whom)
             if targets.len() == 0 { return }
             let project = ""
@@ -506,6 +538,27 @@ pub fn update(mut s: State, msg: Msg) {
                 .Boxes(e) => { act = e.act; project = e.project.clone(); left = left_of(s, e) }
             }
             if left.len() > 0 { perform(mut s, act, project, left) }
+        }
+        .Port { key, outside } => {
+            if s.asking || s.clean.open { return }
+            for c in s.rows {
+                if key_of(c.id) != key { continue }
+                if hemopod.links.link_to(c, outside) is .Some(l) {
+                    if l.way == .Open { s.jobs.push(.Browse(l.text.clone())) } else { s.jobs.push(.Copy { text: l.text.clone(), said: "Copied ${l.text}" }) }
+                }
+                return
+            }
+        }
+        .CopyLog => {
+            if s.asking || s.lines.len() == 0 { return }
+            let all: Vec<str> = []
+            for l in s.lines { all.push(l.text.clone()) }
+            s.jobs.push(.Copy { text: std.text.join(all, "\n"), said: "Copied ${all.len()} ${if all.len() == 1 { "line" } else { "lines" }}" })
+        }
+        .Filter(text) => {
+            s.filter = text.clone()
+            s.home_y = 0.0
+            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter)
         }
     }
 }
@@ -558,6 +611,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
             if !settled && s.loaded && s.trouble.is_empty() && s.rows == rows { return false }
             s.groups = groups(rows)
             s.rows = move rows
+            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter)
             s.loaded = true
             s.trouble = ""
             follow(mut s)
@@ -573,6 +627,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
             if offline {
                 s.rows = []
                 s.groups = []
+                s.shown = []
                 s.loaded = false
                 if s.open { close(mut s) }
                 hemopod.cleanup.lost(mut s.clean)
@@ -637,6 +692,14 @@ pub fn apply(mut s: State, move news: News) -> bool {
             let changed = hemopod.cleanup.apply(mut s.clean, move found)
             pass_on(mut s)
             changed
+        }
+        .Unopened(why) => {
+            tell(mut s, "Could not open the browser: ${why}")
+            true
+        }
+        .Copied { said, ok } => {
+            if ok { s.hint = said; s.hint_s = HINT_S } else { tell(mut s, "Could not copy: the clipboard is in use") }
+            true
         }
     }
 }

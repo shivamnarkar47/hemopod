@@ -23,7 +23,7 @@ pub struct Deed {
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, move job: hemopod.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, trips: std.sync.Channel<str>, move job: hemopod.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
         .Watch(id) => { let _ = watch.try_send(move id) }
@@ -36,6 +36,9 @@ pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds:
         .Measure(ids) => { let _ = targets.try_send(move ids) }
         .Order(round) => { let _ = calls.try_send(.Begin(move round)) }
         .Clean(chore) => { let _ = chores.try_send(move chore) }
+        .Browse(url) => { let _ = trips.try_send(move url) }
+        // The window thread did it already.
+        .Copy { .. } => {}
     }
 }
 
@@ -86,6 +89,15 @@ pub fn act_loop(news: std.sync.Channel<hemopod.model.News>, deeds: std.sync.Chan
         let deed = try { deeds.recv()? } catch { std.sync.ChannelClosed {} => return }
         let why = try { hemopod.docker.act(deed.id, deed.act)?; "" } catch { e => e.words() }
         if news.send(.Acted { id: deed.id.clone(), name: deed.name.clone(), act: deed.act, why }).is_err() { return }
+    }
+}
+
+/// Opens addresses in the browser.
+pub fn trip_loop(news: std.sync.Channel<hemopod.model.News>, trips: std.sync.Channel<str>) needs { hemopod.desktop.Shell, std.sys.Process } {
+    loop {
+        let url = try { trips.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let why = hemopod.desktop.browse(url)
+        if !why.is_empty() && news.send(.Unopened(why)).is_err() { return }
     }
 }
 
