@@ -1,0 +1,37 @@
+# Temporary: tries mac/ with a stand-in program until the port builds.
+name: stand-in
+on:
+  push:
+    branches: [macos-ci]
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p dist
+          cat > dist/standin.swift <<'SWIFT'
+          import AppKit
+          let app = NSApplication.shared
+          app.setActivationPolicy(.regular)
+          let w = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 800, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+          w.title = ProcessInfo.processInfo.environment["DOCKER_HOST"] ?? "none"
+          w.makeKeyAndOrderFront(nil)
+          app.activate(ignoringOtherApps: true)
+          app.run()
+          SWIFT
+          swiftc -target arm64-apple-macos15.0 dist/standin.swift -o dist/hemopod
+      - run: mac/bundle.sh dist/hemopod
+      - run: mac/smoke.sh dist/Hemopod-*.dmg
+      - if: always()
+        run: iconutil -c iconset dist/Hemopod.app/Contents/Resources/Hemopod.icns -o dist/smoke/Hemopod.iconset
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standin-smoke
+          path: dist/smoke
