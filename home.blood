@@ -287,7 +287,7 @@ pub fn find_id() -> ui.Id { ui.key("root").child("home").child("find").child("q"
 
 priv fn find(s: hemopod.model.State, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     v.row("find", ui.Box { h: .Fixed(FIND_H), align: .End, gap: 12.0 }) { mut v =>
-        let look = v.style(ui.Style { bg: .Some(hemopod.theme.surface()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, color: .Some(hemopod.theme.text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 0.0) })
+        let look = v.style(ui.Style { bg: .Some(hemopod.theme.surface()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, color: .Some(hemopod.theme.text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
         v.field("q", "Search containers", s.filter, ui.FieldSpec { w: .Fixed(280.0), h: .Fixed(32.0), style: look }) { move text => .Filter(text) }
         if !s.filter.is_empty() && s.loaded { v.text("count", "${hemopod.seek.count(s.shown)} of ${s.rows.len()} containers", k.muted) }
     }

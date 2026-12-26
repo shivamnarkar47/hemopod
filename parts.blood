@@ -163,9 +163,9 @@ pub fn port(mut v: ui.View<hemopod.model.Msg>, l: hemopod.links.Link, text: str,
     let on = !(l.way is .Nothing)
     let look = v.style(ui.Style {
         font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(if on { hemopod.theme.text() } else { hemopod.theme.muted() })
-        hover_bg: if on { .Some(hemopod.theme.line()) } else { .None }, radius: hemopod.theme.CORNER, pad: ui.Insets.xy(4.0, 1.0), animate: true
+        hover_bg: if on { .Some(hemopod.theme.line()) } else { .None }, radius: hemopod.theme.CORNER, pad: ui.Insets.xy(4.0, 0.0), animate: true
     })
-    if on { v.button_box(l.label, text, .Hug, .Fixed(20.0), look, .Port { key, outside: l.outside }) } else { v.text_box(l.label, text, .Hug, .Fixed(20.0), look) }
+    if on { v.button_box(l.label, text, .Hug, .Fixed(16.0), look, .Port { key, outside: l.outside }) } else { v.text_box(l.label, text, .Hug, .Fixed(16.0), look) }
 }
 
 /// Side of a `sign`, and of the shape in it.
