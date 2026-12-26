@@ -1,0 +1,411 @@
+// [INPUT]: depends on hemopod.disk (Report, Chore, Found, targets); hemopod.docker.Container; hemopod.words.size
+// [OUTPUT]: provides Page, Tab, Act, Plan, Question, Result, CONFIRM_WORD, update(page, act), apply(page, found), seen(page, rows), lost(page), leave(page), wait(page, seconds), question(page), can_ask, can_pick, can_confirm, picked, chosen_bytes, loose_left, pack, unpack, amount, age
+// [POS]: state of the cleanup page and every rule that changes it. No I/O: work for the background goes to Page.chores, one delete at a time. model.blood holds the page and hands the chores on.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.cleanup
+
+/// What the user types before volumes are deleted.
+pub const CONFIRM_WORD: str = "delete"
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum Tab { Images, Volumes, Cache }
+
+/// What the user did on the page.
+@derive(Copy, Eq)
+pub enum Act {
+    Enter
+    Leave
+    /// Reads everything again.
+    Read
+    Show(Tab)
+    /// Chooses the image or volume whose `hemopod.model.key_of` this is, or takes it back.
+    Pick(u64)
+    /// Chooses every image without a name. Volumes have nothing like it.
+    PickLoose
+    PickNone
+    /// Asks about what is chosen on the open tab.
+    Ask
+    Cancel
+    /// The text in the field of the question, from `pack`.
+    Type(u64)
+    Confirm
+    /// Deletes nothing more after the one that runs.
+    Halt
+}
+
+/// What the question is about. Fixed when the user asks: later news can only take something out.
+pub struct Plan {
+    pub tab: Tab = .Images
+    pub images: Vec<hemopod.disk.ImageTarget> = []
+    pub volumes: Vec<hemopod.disk.VolumeTarget> = []
+}
+
+/// How a cleanup went.
+pub struct Result {
+    pub tab: Tab
+    pub done: u64
+    /// Chosen but not tried, because the user or a lost engine ended it.
+    pub skipped: u64
+    pub faults: Vec<str>
+    /// Bytes, once the engine said so.
+    pub freed: Option<u64>
+}
+
+pub struct Question {
+    pub title: str
+    pub what: str
+    pub verb: str
+}
+
+pub struct Page {
+    /// True while the page is up. It still shows all this on its way out.
+    pub open: bool = false
+    pub tab: Tab = .Images
+    /// Deleting volumes. Off: the window shows them and has no way to delete one.
+    pub volumes_on: bool = false
+    pub reading: bool = false
+    /// Seconds the read has taken.
+    pub waited: u64 = 0
+    pub report: Option<hemopod.disk.Report> = .None
+    pub trouble: str = ""
+
+    /// Ids of images and names of volumes. Nothing is ever chosen for the user.
+    pub images: Vec<str> = []
+    pub volumes: Vec<str> = []
+
+    pub asking: bool = false
+    pub plan: Plan = Plan {}
+    pub typed: str = ""
+
+    pub running: bool = false
+    /// Deletes that wait for the one before them.
+    pub queue: Vec<hemopod.disk.Chore> = []
+    /// Name of what is being deleted.
+    pub now: str = ""
+    pub all: u64 = 0
+    pub result: Option<Result> = .None
+    /// Bytes before the cleanup, until the next report tells the difference.
+    pub before: Option<u64> = .None
+
+    pub y: f32 = 0.0
+    pub ask_y: f32 = 0.0
+    /// Work the caller takes out and hands to the background.
+    pub chores: Vec<hemopod.disk.Chore> = []
+}
+
+// ----------------------------------------------------------------------------
+// Words
+// ----------------------------------------------------------------------------
+
+/// The first 8 bytes as one number, so that a message with them stays a plain value. Anything but plain ASCII
+/// becomes "?": left out, it could turn another word into the right one.
+pub fn pack(text: str) -> u64 {
+    let out: u64 = 0
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if n == 8 { return out }
+        out = out * 256 + if c < 32 || c > 126 { 63 } else { c.to_u64() }
+        n += 1
+    }
+    out
+}
+
+pub fn unpack(packed: u64) -> str {
+    let out = ""
+    let at: u64 = 72_057_594_037_927_936
+    while at > 0 {
+        let c = packed / at % 256
+        if c > 0 { out.push(std.text.from_utf8_lossy([c.to_u8()])) }
+        at = at / 256
+    }
+    out
+}
+
+/// Bytes, with a word for what `hemopod.words.size` would show as 0 MB.
+pub fn amount(bytes: u64) -> str {
+    if bytes == 0 { "empty" } else if bytes < 1_048_576 { "under 1 MB" } else { hemopod.words.size(bytes) }
+}
+
+/// The time between two moments in Unix seconds, in one unit. "" when `then` is 0, which means unknown.
+pub fn age(then: i64, now: i64) -> str {
+    if then <= 0 { return "" }
+    let days = std.num.max(now - then, 0) / 86_400
+    let (n, unit) = if days == 0 { return "made today" } else if days < 60 { (days, "day") } else if days < 730 { (days / 30, "month") } else { (days / 365, "year") }
+    "${n} ${unit}${if n == 1 { "" } else { "s" }} old"
+}
+
+pub fn things(tab: Tab, n: u64) -> str {
+    let one = if tab == .Volumes { "volume" } else { "image" }
+    "${n} ${one}${if n == 1 { "" } else { "s" }}"
+}
+
+// ----------------------------------------------------------------------------
+// Queries
+// ----------------------------------------------------------------------------
+
+/// Nothing changes while a read or a cleanup runs.
+pub fn can_pick(p: Page) -> bool { (p.volumes_on || p.tab != .Volumes) && p.open && !p.asking && !p.running && !p.reading && p.report is .Some(_) }
+
+/// How many are chosen on the open tab.
+pub fn picked(p: Page) -> u64 {
+    match p.tab { .Images => p.images.len(), .Volumes => p.volumes.len(), .Cache => 0 }
+}
+
+pub fn can_ask(p: Page) -> bool {
+    if !can_pick(p) { return false }
+    let free = match p.report { .Some(r) => r.cache_free, .None => 0 }
+    if p.tab == .Cache { free > 0 } else { picked(p) > 0 }
+}
+
+/// Bytes the chosen ones of the open tab free at least. Layers that only chosen images share come on top.
+pub fn chosen_bytes(p: Page) -> u64 {
+    let n: u64 = 0
+    let .Some(r) = p.report else { return 0 }
+    if p.tab == .Images { for i in r.images { if p.images.contains(i.id) { n += i.own } } }
+    if p.tab == .Volumes { for x in r.volumes { if p.volumes.contains(x.name) { n += x.size ?? 0 } } }
+    n
+}
+
+/// Images without a name that can still be chosen.
+pub fn loose_left(p: Page) -> u64 {
+    let n: u64 = 0
+    let .Some(r) = p.report else { return 0 }
+    for i in r.images { if i.loose && i.bar.is_empty() && !p.images.contains(i.id) { n += 1 } }
+    n
+}
+
+/// Volumes need the word typed out in full. The others need the click only.
+pub fn can_confirm(p: Page) -> bool {
+    p.asking && (p.plan.tab != .Volumes || p.typed == CONFIRM_WORD)
+}
+
+pub fn question(p: Page) -> Question {
+    match p.plan.tab {
+        .Images => {
+            let n = p.plan.images.len()
+            Question {
+                title: "Delete ${things(.Images, n)}?", verb: "Delete ${things(.Images, n)}"
+                what: "Before you can use ${if n == 1 { "it" } else { "them" }} again, Docker has to download or build ${if n == 1 { "it" } else { "them" }} again. An image you built and never pushed exists only here. Containers and volumes stay as they are."
+            }
+        }
+        .Volumes => {
+            let n = p.plan.volumes.len()
+            Question {
+                title: "Delete ${things(.Volumes, n)} and all data in ${if n == 1 { "it" } else { "them" }}?", verb: "Delete ${things(.Volumes, n)}"
+                what: "The data is gone for good. Hemopod has no undo and makes no backup. A database that kept its files here is lost."
+            }
+        }
+        .Cache => Question {
+            title: "Clear the build cache?", verb: "Clear"
+            what: "Your next builds take longer: they repeat old steps and may download packages again. No image, container or volume is deleted."
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Changes
+// ----------------------------------------------------------------------------
+
+priv fn read(mut p: Page) {
+    if p.reading || p.running { return }
+    p.reading = true
+    p.waited = 0
+    p.asking = false
+    p.chores.push(.Scan)
+}
+
+priv fn total(r: hemopod.disk.Report, tab: Tab) -> u64 {
+    match tab { .Images => r.images_total, .Volumes => r.volumes_total, .Cache => r.cache_total }
+}
+
+/// What is chosen on the open tab, taken from the report, so that nothing outside it can get in.
+priv fn plan_of(p: Page) -> Plan {
+    let plan = Plan { tab: p.tab }
+    let .Some(r) = p.report else { return plan }
+    if p.tab == .Images {
+        for i in r.images {
+            if i.bar.is_empty() && p.images.contains(i.id) { plan.images.push(hemopod.disk.ImageTarget { id: i.id.clone(), name: i.name.clone(), tags: i.tags.clone() }) }
+        }
+    }
+    if p.tab == .Volumes {
+        for x in r.volumes {
+            if x.bar.is_empty() && p.volumes.contains(x.name) { plan.volumes.push(hemopod.disk.VolumeTarget { name: x.name.clone(), made: x.made.clone() }) }
+        }
+    }
+    plan
+}
+
+priv fn toggle(mut all: Vec<str>, one: str) {
+    if all.contains(one) { all.retain { x => x != one } } else { all.push(one.clone()) }
+}
+
+priv fn pick(mut p: Page, key: u64) {
+    let .Some(r) = p.report.clone() else { return }
+    if p.tab == .Images {
+        for i in r.images { if hemopod.model.key_of(i.id) == key { if i.bar.is_empty() { toggle(mut p.images, i.id) }; return } }
+    }
+    if p.tab == .Volumes {
+        for x in r.volumes { if hemopod.model.key_of(x.name) == key { if x.bar.is_empty() { toggle(mut p.volumes, x.name) }; return } }
+    }
+}
+
+/// Sends the next delete, or ends the cleanup with a new read.
+priv fn next(mut p: Page) {
+    if p.queue.len() > 0 {
+        let one = p.queue.remove(0) ?? hemopod.disk.Chore.Leave
+        p.now = match one { .DropImage(t) => t.name.clone(), .DropVolume(t) => t.name.clone(), _ => "" }
+        p.chores.push(move one)
+        return
+    }
+    p.running = false
+    p.now = ""
+    if p.open { read(mut p) }
+}
+
+priv fn halt(mut p: Page) {
+    let left = p.queue.len()
+    if left == 0 { return }
+    if p.result is .Some(r) { p.result = .Some(Result { skipped: r.skipped + left, ..r.clone() }) }
+    p.queue = []
+}
+
+priv fn begin(mut p: Page) {
+    let queue: Vec<hemopod.disk.Chore> = []
+    match p.plan.tab {
+        .Images => { for t in p.plan.images { queue.push(.DropImage(t.clone())) } }
+        .Volumes => { for t in p.plan.volumes { queue.push(.DropVolume(t.clone())) } }
+        .Cache => queue.push(.ClearCache)
+    }
+    p.asking = false
+    p.typed = ""
+    if queue.len() == 0 { return }
+    p.before = if p.report is .Some(r) { .Some(total(r, p.plan.tab)) } else { .None }
+    p.result = .Some(Result { tab: p.plan.tab, done: 0, skipped: 0, faults: [], freed: .None })
+    p.all = queue.len()
+    p.queue = queue
+    p.running = true
+    p.y = 0.0
+    p.images = []
+    p.volumes = []
+    next(mut p)
+}
+
+/// Closes the page. A read ends with it. A cleanup the user confirmed goes on, and its result waits for the next visit.
+pub fn leave(mut p: Page) {
+    if !p.open { return }
+    p.open = false
+    p.asking = false
+    p.typed = ""
+    if p.reading { p.chores.push(.Leave) }
+    p.reading = false
+}
+
+pub fn update(mut p: Page, act: Act) {
+    if !p.open && act != .Enter { return }
+    match act {
+        .Enter => {
+            if p.open { return }
+            p.open = true
+            p.y = 0.0
+            p.images = []
+            p.volumes = []
+            read(mut p)
+        }
+        .Leave => leave(mut p)
+        .Read => { if !p.asking { p.result = .None; read(mut p) } }
+        .Show(tab) => { if !p.asking && tab != p.tab { p.tab = tab; p.y = 0.0 } }
+        .Pick(key) => { if can_pick(p) { pick(mut p, key) } }
+        .PickLoose => {
+            if !can_pick(p) || p.tab != .Images { return }
+            if p.report is .Some(r) {
+                for i in r.images { if i.loose && i.bar.is_empty() && !p.images.contains(i.id) { p.images.push(i.id.clone()) } }
+            }
+        }
+        .PickNone => { if can_pick(p) { if p.tab == .Images { p.images = [] } else { p.volumes = [] } } }
+        .Ask => {
+            if !can_ask(p) { return }
+            p.plan = plan_of(p)
+            if p.tab != .Cache && p.plan.images.len() + p.plan.volumes.len() == 0 { return }
+            p.typed = ""
+            p.ask_y = 0.0
+            p.asking = true
+        }
+        .Cancel => { p.asking = false; p.typed = "" }
+        .Type(text) => { if p.asking && p.plan.tab == .Volumes { p.typed = unpack(text) } }
+        .Confirm => { if can_confirm(p) { begin(mut p) } }
+        .Halt => { if p.running { halt(mut p) } }
+    }
+}
+
+/// The engine is gone: nothing more is asked or deleted.
+pub fn lost(mut p: Page) {
+    p.asking = false
+    p.typed = ""
+    halt(mut p)
+}
+
+/// Counts the time of a read. True when that shows.
+pub fn wait(mut p: Page, seconds: u64) -> bool {
+    if p.reading { p.waited += seconds }
+    p.reading
+}
+
+/// Takes the images out of the question that a container in this newer list uses. It never puts one in.
+/// The list does not name volumes: `hemopod.disk.remove_volume` asks about them right before each delete.
+pub fn seen(mut p: Page, rows: Vec<hemopod.docker.Container>) {
+    if !p.asking || p.plan.tab != .Images { return }
+    let left: Vec<hemopod.disk.ImageTarget> = []
+    for t in p.plan.images {
+        let used = rows.any { c => c.image == t.id || t.tags.contains(c.image) || t.tags.contains("${c.image}:latest") }
+        if !used { left.push(t.clone()) }
+    }
+    if left.len() == 0 { p.asking = false; return }
+    p.plan = Plan { tab: .Images, images: left, volumes: [] }
+}
+
+/// Takes in what the background found. Returns false when nothing on screen changes.
+pub fn apply(mut p: Page, move found: hemopod.disk.Found) -> bool {
+    match move found {
+        .Scanned(r) => {
+            if !p.reading { return false }
+            p.reading = false
+            p.trouble = ""
+            let images: Vec<str> = []
+            let volumes: Vec<str> = []
+            for i in r.images { if i.bar.is_empty() && p.images.contains(i.id) { images.push(i.id.clone()) } }
+            for x in r.volumes { if x.bar.is_empty() && p.volumes.contains(x.name) { volumes.push(x.name.clone()) } }
+            p.images = images
+            p.volumes = volumes
+            if p.before is .Some(b) && p.result is .Some(was) {
+                let now = total(r, was.tab)
+                if was.freed is .None && was.done > 0 && b > now { p.result = .Some(Result { freed: .Some(b - now), ..was.clone() }) }
+            }
+            p.before = .None
+            p.report = .Some(move r)
+            true
+        }
+        .ScanFailed(why) => {
+            if !p.reading { return false }
+            p.reading = false
+            p.before = .None
+            p.trouble = move why
+            true
+        }
+        .Done { why, freed } => {
+            if !p.running { return false }
+            if p.result is .Some(was) {
+                let r = was.clone()
+                if why.is_empty() { r.done += 1; if freed is .Some(_) { r.freed = freed } }
+                else { r.faults.push(if p.now.is_empty() { why.clone() } else { "${p.now}: ${why}" }) }
+                p.result = .Some(r)
+            }
+            next(mut p)
+            true
+        }
+    }
+}

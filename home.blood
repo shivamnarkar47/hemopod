@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model (State, groups, gauges); hemopod.board; hemopod.parts; hemopod.theme; hemopod.words
-// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, TILE_PAD, TILE_GAP, spot(state, plan)
+// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, TILE_PAD, TILE_GAP, spot(state, plan), disk_face, disk_spot(w)
 // [POS]: the home page: this PC on top, then the containers by project, each with its stop or start. view.blood lays the page of one container over it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.home
@@ -8,6 +8,7 @@ namespace hemopod.home
 priv const GUTTER: f32 = 8.0
 priv const PC_H: f32 = 122.0
 priv const PC_GRAPH_H: f32 = 44.0
+priv const CARD_PAD: ui.Insets = ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 0.0, specified: true }
 priv const TROUBLE_H: f32 = 52.0
 /// The line with the engine at the end of the list.
 priv const FOOT_H: f32 = 58.0
@@ -70,6 +71,12 @@ pub fn spot(s: hemopod.model.State, p: Plan) -> Option<ui.Rect> {
     .None
 }
 
+/// Where the Disk card is, in a window `w` wide. The cleanup page grows from it.
+pub fn disk_spot(w: f32) -> ui.Rect {
+    let card_w = (w - 2.0 * hemopod.board.PAD - 2.0 * hemopod.board.GAP) / 3.0
+    ui.Rect.new(hemopod.board.PAD + 2.0 * (card_w + hemopod.board.GAP), hemopod.board.PAD, card_w, PC_H)
+}
+
 // ----------------------------------------------------------------------------
 // This PC
 // ----------------------------------------------------------------------------
@@ -90,9 +97,31 @@ priv fn caption(name: str, note: str, k: hemopod.theme.Look, mut v: ui.View<hemo
     }
 }
 
+/// The inside of the Disk card, `card_w` wide. The cleanup page that grows out of the card starts with the same face.
+pub fn disk_face(s: hemopod.model.State, card_w: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let ready = s.pc_cpu.count > 0
+    v.col("disk_face", ui.Box { h: .Fixed(PC_H), gap: 2.0, pad: CARD_PAD }) { mut v =>
+        let used = if s.pc.disk_total == 0 { 0.0 } else { 1.0 - s.pc.disk_free.to_f32() / s.pc.disk_total.to_f32() }
+        let (ink, word, style) = if used >= DISK_DANGER { (hemopod.theme.danger(), "Almost full", k.bad) }
+            else if used >= DISK_WARN { (hemopod.theme.warning(), "Filling up", k.warn) }
+            else { (hemopod.theme.memory(), "", k.small) }
+        caption("Disk", "", k, mut v)
+        v.text("figure", if ready { "${hemopod.words.size(s.pc.disk_free)} free" } else { "" }, k.figure)
+        v.space()
+        v.row("state", ui.Box { align: .Center }) { mut v =>
+            v.text("used", if ready { "${hemopod.words.percent(used)} of ${hemopod.words.size(s.pc.disk_total)}" } else { "" }, k.small)
+            v.space()
+            v.text("word", word, style)
+        }
+        v.spacer("s1", .Fill, .Fixed(6.0))
+        hemopod.parts.meter(mut v, "meter", used, card_w - 32.0, ink)
+        v.spacer("s2", .Fill, .Fixed(14.0))
+    }
+}
+
 priv fn pc_cards(s: hemopod.model.State, w: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let card_w = (w - 2.0 * hemopod.board.GAP) / 3.0
-    let box = ui.Box { w: .Fixed(card_w), h: .Fixed(PC_H), gap: 2.0, style: k.card, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 0.0, specified: true } }
+    let box = ui.Box { w: .Fixed(card_w), h: .Fixed(PC_H), gap: 2.0, style: k.card, pad: CARD_PAD }
     let graph_w = card_w - 32.0
     let ready = s.pc_cpu.count > 0
     v.row("pc", ui.Box { gap: hemopod.board.GAP }) { mut v =>
@@ -118,22 +147,11 @@ priv fn pc_cards(s: hemopod.model.State, w: f32, k: hemopod.theme.Look, mut v: u
             v.space()
             hemopod.parts.graph(mut v, "graph", .PcMemory, s.pc_memory, std.num.max(s.pc.memory_total.to_f32(), 1.0), graph_w, PC_GRAPH_H, hemopod.theme.memory(), s.look)
         }
-        v.col("disk", box) { mut v =>
-            let used = if s.pc.disk_total == 0 { 0.0 } else { 1.0 - s.pc.disk_free.to_f32() / s.pc.disk_total.to_f32() }
-            let (ink, word, style) = if used >= DISK_DANGER { (hemopod.theme.danger(), "Almost full", k.bad) }
-                else if used >= DISK_WARN { (hemopod.theme.warning(), "Filling up", k.warn) }
-                else { (hemopod.theme.memory(), "", k.small) }
-            caption("Disk", if ready { "of ${hemopod.words.size(s.pc.disk_total)}" } else { "" }, k, mut v)
-            v.text("figure", if ready { "${hemopod.words.size(s.pc.disk_free)} free" } else { "" }, k.figure)
-            v.space()
-            v.row("state", ui.Box { align: .Center }) { mut v =>
-                v.text("used", if ready { "${hemopod.words.percent(used)} used" } else { "" }, k.small)
-                v.space()
-                v.text("word", word, style)
+        v.stack("disk", ui.Box { w: .Fixed(card_w), h: .Fixed(PC_H), style: k.card }) { mut v =>
+            disk_face(s, card_w, k, mut v)
+            v.row("cleanup", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: 7.0, right: 4.0, bottom: 0.0, specified: true } }) { mut v =>
+                if s.loaded { hemopod.parts.small_button(mut v, "open", "Clean up Docker", !s.open && !s.clean.open, .Clean(.Enter)) }
             }
-            v.spacer("s1", .Fill, .Fixed(6.0))
-            hemopod.parts.meter(mut v, "meter", used, graph_w, ink)
-            v.spacer("s2", .Fill, .Fixed(14.0))
         }
     }
 }

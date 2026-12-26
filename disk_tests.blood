@@ -1,0 +1,115 @@
+// [INPUT]: depends on hemopod.disk; hemopod.docker.Engine.Canned
+// [OUTPUT]: provides tests of both forms of /system/df, of what counts as used, and of what may go into a delete
+// [POS]: test sibling of disk.blood. fake/disk_cases.mjs checks the requests themselves.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.disk_tests
+
+const OK: str = "HTTP/1.0 200 OK\r\n\r\n"
+const A: str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const B: str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const C: str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+const IMAGES: str = r#"[{"Id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","RepoTags":["web:1"],"RepoDigests":null,"Created":1700000000,"Size":900,"SharedSize":300,"Containers":-1},{"Id":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","RepoTags":["<none>:<none>"],"RepoDigests":["<none>@<none>"],"Created":0,"Size":500,"SharedSize":300,"Containers":-1},{"Id":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","RepoTags":["n:1","n:2"],"Size":100,"SharedSize":0,"Containers":0}]"#
+const VOLUMES: str = r#"[{"Name":"b_data","Driver":"local","CreatedAt":"2025-01-02T03:04:05Z","Labels":{"com.docker.compose.project":"b"},"UsageData":{"Size":70,"RefCount":0}},{"Name":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","Driver":"local","CreatedAt":"2025-01-02T03:04:05Z","Labels":null,"UsageData":{"Size":5,"RefCount":0}},{"Name":"a_used","Driver":"local","CreatedAt":"2025-01-02T03:04:05Z","Labels":null,"UsageData":{"Size":11,"RefCount":1}},{"Name":"a_unknown","Driver":"local","CreatedAt":"2025-01-02T03:04:05Z","Labels":null,"UsageData":{"Size":-1,"RefCount":-1}}]"#
+const CACHE: str = r#"[{"ID":"1","InUse":false,"Shared":false,"Size":40},{"ID":"2","InUse":true,"Shared":false,"Size":2},{"ID":"3","InUse":false,"Shared":true,"Size":1}]"#
+
+priv fn old() -> str { "{\"LayersSize\":1200,\"Images\":${IMAGES},\"Containers\":null,\"Volumes\":${VOLUMES},\"BuildCache\":${CACHE}}" }
+
+priv fn fresh() -> str { "{\"ImageUsage\":{\"TotalSize\":1200,\"TotalCount\":3,\"Items\":${IMAGES}},\"VolumeUsage\":{\"TotalCount\":4,\"Items\":${VOLUMES}},\"BuildCacheUsage\":{\"TotalCount\":3,\"Items\":${CACHE}}}" }
+
+/// One container, as the engine lists it.
+priv fn box(rest: str) -> str { "[{\"Id\":\"c1\",\"Names\":[\"/box\"],\"State\":\"exited\",${rest}}]" }
+
+priv fn why_not(body: str) -> str {
+    try { let _ = hemopod.disk.report_of(body, [], 0)?; "read" } catch { e => e.words() }
+}
+
+test "the old and the new form give the same report" {
+    let r = hemopod.disk.report_of(old(), [], 9)?
+    assert r == hemopod.disk.report_of(fresh(), [], 9)?
+    assert r.images_total == 1200 && r.images_free == 800
+    assert r.volumes_total == 86 && r.volumes_free == 75
+    assert r.cache_total == 43 && r.cache_free == 40
+}
+
+test "images are ordered by size, and the ones without a name come last" {
+    let r = hemopod.disk.report_of(old(), [], 0)?
+    assert r.images.len() == 3
+    assert r.images[0].id == A && r.images[0].name == "web:1" && r.images[0].own == 600
+    assert r.images[1].id == C && !r.images[1].loose
+    assert r.images[2].id == B && r.images[2].loose && r.images[2].born_s == 0
+}
+
+test "an image with several tags is shown and barred" {
+    let r = hemopod.disk.report_of(old(), [], 0)?
+    assert r.images[0].bar.is_empty() && r.images[1].bar.contains("2 tags: n:1, n:2")
+}
+
+test "only volumes the engine counts as unused are listed, and anonymous ones come last" {
+    let r = hemopod.disk.report_of(old(), [], 0)?
+    assert r.volumes.len() == 2
+    assert r.volumes[0].name == "b_data" && r.volumes[0].project == "b" && !r.volumes[0].anonymous
+    assert r.volumes[1].anonymous
+}
+
+test "what a stopped container uses is not listed" {
+    let users = hemopod.disk.users_of(box("\"Image\":\"web:1\",\"ImageID\":\"${A}\",\"Mounts\":[{\"Name\":\"b_data\"}]"))?
+    let r = hemopod.disk.report_of(old(), users, 0)?
+    assert r.stopped == 1
+    assert r.images.len() == 2 && r.images.all { i => i.id != A }
+    assert r.volumes.len() == 1 && r.volumes[0].name != "b_data"
+}
+
+test "an image counts as used by id, tag, digest or manifest" {
+    let none: Vec<str> = []
+    let by_id = hemopod.disk.users_of(box("\"Image\":\"x\",\"ImageID\":\"${A}\""))?
+    assert hemopod.disk.user_of_image(by_id, A, none) == .Some("box")
+    assert hemopod.disk.user_of_image(by_id, B, none) is .None
+    assert hemopod.disk.user_of_image(by_id, B, ["x:latest"]) is .Some(_)
+    assert hemopod.disk.user_of_image(by_id, B, ["x:2"]) is .None
+    let by_digest = hemopod.disk.users_of(box("\"Image\":\"x@${B}\",\"ImageID\":\"${A}\""))?
+    assert hemopod.disk.user_of_image(by_digest, B, none) is .Some(_)
+    let by_manifest = hemopod.disk.users_of(box("\"Image\":\"x\",\"ImageID\":\"${A}\",\"ImageManifestDescriptor\":{\"digest\":\"${C}\"}"))?
+    assert hemopod.disk.user_of_image(by_manifest, C, none) is .Some(_)
+}
+
+test "a container list that hides its images is refused" {
+    let got = try { let _ = hemopod.disk.users_of(box("\"Image\":\"x\""))?; "read" } catch { e => e.words() }
+    assert got != "read"
+}
+
+test "a report without its lists is refused, not read as empty" {
+    assert why_not("{}") != "read"
+    assert why_not("{\"ImageUsage\":{\"TotalSize\":5,\"TotalCount\":2}}") != "read"
+    assert why_not("{\"LayersSize\":5,\"VolumeUsage\":{\"TotalCount\":2}}") != "read"
+    assert why_not("{\"LayersSize\":5,\"BuildCacheUsage\":{\"TotalCount\":2}}") != "read"
+    assert why_not("{\"LayersSize\":0,\"Images\":null,\"Volumes\":null,\"BuildCache\":null}") == "read"
+}
+
+test "volumes hemopod cannot tell apart are barred" {
+    let odd = r#"{"LayersSize":0,"Volumes":[{"Name":"n","Driver":"nfs","CreatedAt":"2025-01-02T03:04:05Z","UsageData":{"Size":1,"RefCount":0}},{"Name":"o","Driver":"local","UsageData":{"Size":1,"RefCount":0}},{"Name":"p q","Driver":"local","CreatedAt":"2025-01-02T03:04:05Z","UsageData":{"Size":1,"RefCount":0}}]}"#
+    let r = hemopod.disk.report_of(odd, [], 0)?
+    assert r.volumes.len() == 3 && r.volumes.all { x => !x.bar.is_empty() }
+    assert r.volumes_free == 0
+}
+
+test "only a full image id may go into a path" {
+    assert hemopod.disk.image_id_ok(A)
+    for bad in ["", "web:1", "sha256:abc", "${A}?force=1", "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "sha256:////////////////////////////////////////////////////////////////"] { assert !hemopod.disk.image_id_ok(bad) }
+}
+
+test "only a name the engine allows may go into a path" {
+    for good in ["a", "shop_data", "A.b-c_9", "0"] { assert hemopod.disk.volume_name_ok(good) }
+    for bad in ["", ".a", "-a", "_a", "a/b", "a?force=1", "a b", "a%2f", "..", "\u{e9}a", "a\u{e9}", "a\n"] { assert !hemopod.disk.volume_name_ok(bad) }
+}
+
+test "nothing is deleted when the engine's answer cannot be read" {
+    provide { hemopod.docker.Engine.Canned("${OK}[]") } {
+        assert !hemopod.disk.remove_image(hemopod.disk.ImageTarget { id: A.clone(), name: "web:1", tags: ["web:1"] }).is_empty()
+        assert !hemopod.disk.remove_volume(hemopod.disk.VolumeTarget { name: "v", made: "m" }).is_empty()
+        assert !hemopod.disk.remove_volume(hemopod.disk.VolumeTarget { name: "v", made: "" }).is_empty()
+    }
+}
+
+test "a cleared cache says how much went" {
+    provide { hemopod.docker.Engine.Canned("${OK}{\"CachesDeleted\":null,\"SpaceReclaimed\":77}") } { assert hemopod.disk.clear_cache()? == 77 }
+}

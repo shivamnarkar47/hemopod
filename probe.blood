@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.docker (list, tail, meter, act, places, Engine.Live); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks
-// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`
+// [INPUT]: depends on hemopod.docker (list, tail, meter, act, places, Engine.Live); hemopod.disk; hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks
+// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`, `probe disk`, and with DOCKER_HOST set `probe drop cache`, `probe drop image ID TAGS`, `probe drop volume NAME MADE`
 // [POS]: console face of the engine client, beside the window in main.blood. fake/e2e.mjs drives it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.probe
@@ -8,13 +8,37 @@ priv fn act_named(word: str) -> Option<hemopod.docker.Act> {
     if word == "start" { .Some(.Start) } else if word == "stop" { .Some(.Stop) } else if word == "restart" { .Some(.Restart) } else { .None }
 }
 
-priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+priv fn disk() -> str needs { hemopod.docker.Engine, std.sys.Clock } fails { hemopod.docker.Error } {
+    let r = hemopod.disk.scan()?
+    let out = "images\t${r.images_total}\t${r.images_free}\nvolumes\t${r.volumes_total}\t${r.volumes_free}\ncache\t${r.cache_total}\t${r.cache_free}\nstopped\t${r.stopped}\n"
+    for i in r.images { out.push("image\t${i.id}\t${i.name}\t${i.own}\t${if i.bar.is_empty() { "free" } else { "kept" }}\n") }
+    for x in r.volumes { out.push("volume\t${x.name}\t${if x.anonymous { "anonymous" } else { "named" }}\t${x.project}\t${if x.bar.is_empty() { "free" } else { "kept" }}\n") }
+    out
+}
+
+/// Deletes one thing the way the window does. Tags are separated by commas.
+priv fn drop_one(args: Vec<str>) -> str needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    if args.len() == 2 && args[1] == "cache" { return "${hemopod.disk.clear_cache()?}\n" }
+    if args.len() != 4 { fail .Reply("usage: probe drop cache | image ID TAGS | volume NAME MADE") }
+    let tags: Vec<str> = if args[3].is_empty() { [] } else { args[3].split(",") }
+    let why = if args[1] == "image" { hemopod.disk.remove_image(hemopod.disk.ImageTarget { id: args[2].clone(), name: "", tags }) }
+        else { hemopod.disk.remove_volume(hemopod.disk.VolumeTarget { name: args[2].clone(), made: args[3].clone() }) }
+    if why.is_empty() { "done\n" } else { "kept: ${why}\n" }
+}
+
+priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine, std.sys.Clock, std.sys.Env } fails { hemopod.docker.Error } {
     let out = ""
     if args.len() == 0 {
         for c in hemopod.docker.list()? { out.push("${c.project}\t${c.name}\t${c.state}\n") }
         return out
     }
     if args.len() == 1 && args[0] == "question" { return "${hemopod.desktop.complaint()?}\n" }
+    if args.len() == 1 && args[0] == "disk" { return disk()? }
+    if args[0] == "drop" {
+        // A slip on the command line must not reach the engine of this PC.
+        if (std.sys.Env.var("DOCKER_HOST") ?? "").is_empty() { fail .Reply("drop wants DOCKER_HOST, so that it never deletes by accident") }
+        return drop_one(args)?
+    }
     if args.len() != 2 { fail .Reply("usage: probe [logs|stats|start|stop|restart ID]") }
     if args[0] == "logs" {
         for l in hemopod.docker.tail(args[1])? { out.push("${if l.err { "err" } else { "out" }}\t${l.text}\n") }

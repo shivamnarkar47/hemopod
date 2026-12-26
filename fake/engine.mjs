@@ -1,4 +1,4 @@
-// [INPUT]: depends on node:net, node:fs, node:os, node:path
+// [INPUT]: depends on disk.mjs; node:net, node:fs, node:os, node:path
 // [OUTPUT]: provides startEngine(name, options) -> { place, host, state, calls, stop }, placeOf(name) -> { place, host }, and a command line: node fake/engine.mjs NAME [MODE]
 // [POS]: stand-in for the Docker engine on a private named pipe, or on a private unix socket outside Windows. e2e.mjs and manual window checks use it, so no real container is touched.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,6 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { diskOf } from './disk.mjs';
 
 // ----------------------------------------------------------------------------
 // Data
@@ -93,16 +94,17 @@ const clear = (place) => new Promise((ok) => {
 
 /**
  * Modes: ok, stall (accepts and never answers), demo (many projects), drip (answers 1 byte at a time, slowly), cut (stops in the middle
- * of the promised body), garbage, error (500), biglog (a first log reply over the limit), tty, stopfail.
+ * of the promised body), garbage, error (500), slowdf (60 s for the disk use), biglog (a first log reply over the limit), tty, stopfail.
  */
 export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {} } = {}) {
   const { place, host } = placeOf(name);
-  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0, question: null, answers: [] };
+  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0, question: null, answers: [], dfMs: mode === 'slowdf' ? 60000 : mode === 'demo' ? 2500 : 0, pruneMs: mode === 'demo' ? 2500 : 0 };
+  state.disk = diskOf(state.rows, mode === 'demo');
   const open = new Set();
 
   const answer = async (method, url, sock, body) => {
     state.calls.push(`${method} ${url}`);
-    if (method === 'POST') log(`${method} ${url}`);
+    if (method !== 'GET') log(`${method} ${url}`);
     if (state.mode === 'stall') return;
     if (state.mode === 'garbage') return sock.end('\x00\x01 not http at all');
     if (state.mode === 'error') return sock.end(json(500, { message: 'the fake engine is unwell' }));
@@ -116,6 +118,8 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
       return sock.end();
     }
     if (url.startsWith('/containers/json')) return sock.end(list);
+    const about = await state.disk.answer(method, url, state);
+    if (about) return sock.end(json(about.code, about.body));
     if (url === '/_ping') return sock.end(reply(200, 'text/plain', 'OK'));
     if (url === '/error') return sock.end(json(200, state.question));
     if (url === '/action') { state.answers.push(JSON.parse(body)); return sock.end(reply(200, 'text/plain', '')); }

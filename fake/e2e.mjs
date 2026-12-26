@@ -1,4 +1,4 @@
-// [INPUT]: depends on engine.mjs; a built probe program, path in argv[2]
+// [INPUT]: depends on engine.mjs, disk_cases.mjs; a built probe program, path in argv[2]
 // [OUTPUT]: provides end-to-end checks of the engine client over a real named pipe or unix socket; exit 1 on any failure
 // [POS]: run by `dev.ps1 e2e` and `dev.sh e2e`. Every case has its own engine, and all run at the same time.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { containers, placeOf, startEngine } from './engine.mjs';
+import { diskCases } from './disk_cases.mjs';
 
 const exe = process.argv[2];
 const web = containers()[0].Id;
@@ -122,6 +123,7 @@ const cases = {
     const all = await Promise.all(Array.from({ length: 20 }, () => probe(e.host)));
     for (const r of all) assert.equal(r.out.split('\n').length, 5, r.err);
   },
+  ...diskCases(probe),
 };
 
 await abandon();

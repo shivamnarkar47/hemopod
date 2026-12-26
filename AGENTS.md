@@ -7,6 +7,7 @@ data flow:
   background tasks: work.blood -> docker.blood -> wire.blood -> npipe.blood -> \\.\pipe\docker_engine, or on macOS usock.blood -> ~/.docker/run/docker.sock, then /var/run/docker.sock
   engine on and off: work.turn_loop -> desktop.blood -> Docker Desktop's backend, run without its window; on macOS `docker desktop start|stop --detach`
   this PC: work.pc_loop -> host.blood -> kernel32, or libSystem on macOS
+  disk cleanup: work.clean_loop -> disk.blood -> docker.blood; one read or one delete at a time
   between them: channels only. Jobs go out (poke, watch, deeds, targets, turns), News comes back.
 
 directory:
@@ -27,6 +28,9 @@ members:
   parts.blood: spring scroller, graph, meter and buttons that the pages share
   board.blood: geometry of the home page as plain numbers; also gives view.blood the tile a page grows from
   theme.blood: colours, springs and text styles
+  cleanup.blood: state and rules of the cleanup page; nothing chosen by itself, targets fixed when asked, one delete at a time, volumes shown only (Page.volumes_on is off); pure, no I/O
+  cleanup_view.blood: draws that page, which grows from the Disk card, and its question
+  disk.blood: what images, volumes and build cache take up, and the only code that deletes; never force, never all, asks the engine again before each delete
   words.blood: percentages, sizes, short container names and ports as text
   work.blood: background loops; list every 2 s, open log every 1 s, measurements every 2 s, three action runners, engine start and stop
   host.blood: kernel32 or Mach readings of this computer; processors, memory, system drive
@@ -37,13 +41,15 @@ members:
   wire.blood: one request over the local transport of the system; limits
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation
   usock.blood: the same over a unix socket, for macOS
-  probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID
+  probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID, disk, and drop cache|image|volume with DOCKER_HOST set
   board_tests.blood: column, section height and tile place tests
   desktop_tests.blood: client places and refusal wording tests
   host_tests.blood: one real reading of this computer, processor share tests
   docker_tests.blood: reply, ordering, measurement, error and DOCKER_HOST tests on canned replies
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
   model_tests.blood: selection, question, action, group action, project, measurement, log following, engine failure and splash clock tests
+  cleanup_tests.blood: every rule between a click and a delete
+  disk_tests.blood: both forms of /system/df, what counts as used, ids and names allowed in a path
   words_tests.blood: figure and name wording tests
   README.md: what hemopod is, how to install and build it, for people
   LICENSE: MIT
