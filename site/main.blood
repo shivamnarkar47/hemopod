@@ -1,0 +1,30 @@
+// [INPUT]: depends on hemopod.site.page; ../package.blood for the version; ../desktop.blood for the code on the page
+// [OUTPUT]: provides the program that writes index.html into the folder named by its argument; between(text, from, to)
+// [POS]: entry of the website generator. `dev.ps1 site` runs it from the project folder.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.site
+
+/// What stands after `from` and before the next `to`.
+pub fn between(text: str, from: str, to: str) -> str fails { std.NotFound } {
+    let start = text.find(from)? + from.len()
+    let end = text.find_from(to, start)?
+    text[start..end].clone()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { std.sys.Stdio.eprintln("usage: site FOLDER"); return 2 }
+        try {
+            let version = between(std.sys.Fs.read_text("package.blood")?, "version: \"", "\"")?
+            let mark = "pub fn command("
+            let code = between(std.sys.Fs.read_text("desktop.blood")?, mark, "\n}")?
+            std.sys.write_text("${args[0]}/index.html", hemopod.site.page.render(version, "${mark}${code}\n}"))?
+            0
+        } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("site: ${path}: ${kind}"); 1 }
+            std.NotFound => { std.sys.Stdio.eprintln("site: package.blood or desktop.blood changed its form"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("site: a source file is not UTF-8"); 1 }
+        }
+    }
+}

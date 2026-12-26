@@ -1,0 +1,37 @@
+// [INPUT]: depends on hemopod.whale
+// [OUTPUT]: tests of the picture: buffer size, what shows when, no trap at any time
+// [POS]: run by `dev.ps1 site`
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.whale_tests
+
+priv const BYTES: u64 = 193_024
+
+priv fn picture(t: f32) -> Vec<u8> {
+    let out: Vec<u8> = [0u8 for _i in 0..BYTES]
+    assert hemopod.whale.draw(t, mut out)
+    out
+}
+
+/// How many pixels are not empty.
+priv fn covered(p: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.len() / 4 { if p[i * 4 + 3] != 0 { n = n + 1 } }
+    n
+}
+
+test "a buffer that is too small stays as it is" {
+    let out: Vec<u8> = [7u8, 7, 7, 7]
+    assert !hemopod.whale.draw(1.0, mut out)
+    assert out[0] == 7
+}
+
+test "the drop starts above the picture and the whale fills it" {
+    assert covered(picture(0.0)) == 0
+    assert covered(picture(0.4)) > 3000
+    assert covered(picture(3.0)) > 12000
+}
+
+test "the picture is drawn at any time" {
+    for i in 0..60 { assert covered(picture(0.3 + i.to_f32() * 0.05)) > 0 }
+    assert covered(picture(100000.0)) > 12000
+}

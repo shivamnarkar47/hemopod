@@ -7,3 +7,4 @@
 *.o
 *.obj
 dist/
+site/whale/splash_shape.blood

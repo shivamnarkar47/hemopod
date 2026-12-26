@@ -1,0 +1,5 @@
+Package {
+    name: "hemopod.whale"
+    version: "0.0.1"
+    ffi: Ffi { symbols: ["whale_frame"] }
+}

@@ -66,6 +66,8 @@ You need Blood 0.0.22, the MSVC linker with a Windows SDK, Node for the end-to-e
 .\dev.ps1 setup      # hemopod.exe and dist\setup.exe
 ```
 
+The website is also written in Blood. `.\dev.ps1 site serve` builds it into `dist\site` and shows it at http://localhost:8080.
+
 [AGENTS.md](AGENTS.md) maps the source files.
 
 ## License

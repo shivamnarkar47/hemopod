@@ -1,5 +1,5 @@
 # Runs blood with the MSVC and Windows SDK paths that native linking needs.
-# Usage: .\dev.ps1 test | .\dev.ps1 lint | .\dev.ps1 e2e | .\dev.ps1 build hemopod.main -o hemopod.exe | .\dev.ps1 setup
+# Usage: .\dev.ps1 test | .\dev.ps1 lint | .\dev.ps1 e2e | .\dev.ps1 build hemopod.main -o hemopod.exe | .\dev.ps1 setup | .\dev.ps1 site [serve]
 $activate = Join-Path $PSScriptRoot '..\activate.ps1'
 if (Test-Path $activate) { . $activate | Out-Null }
 $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
@@ -22,6 +22,31 @@ if ($args[0] -eq 'setup') {
     if (-not $iscc) { Write-Error 'Inno Setup 6 not found'; exit 1 }
     & $iscc /Qp "/DVersion=$version" "/DRuntime=$($runtime.FullName)" (Join-Path $PSScriptRoot 'setup.iss')
     exit $LASTEXITCODE
+}
+if ($args[0] -eq 'site') {
+    # dist\site holds the finished website: the page from site\main.blood, the whale from site\whale.
+    $site = Join-Path $PSScriptRoot 'site'
+    $to = Join-Path $PSScriptRoot 'dist\site'
+    $tool = Join-Path $PSScriptRoot 'dist\site.exe'
+    New-Item -ItemType Directory -Force $to | Out-Null
+    # One outline for the app and the website.
+    Copy-Item (Join-Path $PSScriptRoot 'splash_shape.blood') (Join-Path $site 'whale\splash_shape.blood') -Force
+    foreach ($step in @(
+        @('whale', 'test'), @('whale', 'build', 'hemopod.whale', '--target', 'wasm32-unknown-unknown', '--emit', 'cdylib', '--release', '-o', (Join-Path $to 'whale.wasm')),
+        @('.', 'test'), @('.', 'build', 'hemopod.site.main', '-o', $tool)
+    )) {
+        Push-Location (Join-Path $site $step[0])
+        try { & blood @($step[1..($step.Length - 1)]); $code = $LASTEXITCODE } finally { Pop-Location }
+        if ($code -ne 0) { exit $code }
+    }
+    Copy-Item (Join-Path $site 'public\*') $to -Recurse -Force
+    Copy-Item (Join-Path $PSScriptRoot 'docs\*.png') $to -Force
+    Push-Location $PSScriptRoot
+    try { & $tool $to; $code = $LASTEXITCODE } finally { Pop-Location }
+    if ($code -ne 0) { exit $code }
+    Write-Host "Built $to"
+    if ($args[1] -eq 'serve') { & node (Join-Path $site 'serve.mjs') $to; exit $LASTEXITCODE }
+    exit 0
 }
 & blood @args
 $code = $LASTEXITCODE

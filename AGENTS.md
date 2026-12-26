@@ -1,5 +1,5 @@
 project: hemopod - native Windows viewer for Docker containers, talking to the engine without Docker Desktop's window
-stack: Blood 0.0.22 + ui + ui.app (D3D12, DirectWrite) + Docker Engine API over HTTP/1.0 on a named pipe; Node for the fake engine
+stack: Blood 0.0.22 + ui + ui.app (D3D12, DirectWrite) + Docker Engine API over HTTP/1.0 on a named pipe; Node for the fake engine and for the local web server
 
 data flow:
   Windows login: HKCU Run -> hemopod.exe --start-engine -> work.start_engine, no window
@@ -12,7 +12,10 @@ data flow:
 directory:
   icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
   fake/: stand-in Docker engine and the end-to-end checks that use it
-  docs/: screenshots of README.md, taken against the fake engine
+  docs/: screenshots of README.md and of the website, taken against the fake engine
+  site/: the website, a package of its own; main.blood writes index.html from page.blood (words and structure) and html.blood (escaping, coloured code), html_tests.blood tests them, serve.mjs shows the result on this PC
+  site/whale/: the moving whale at the top of the website, a package that builds to WebAssembly; dev.ps1 copies splash_shape.blood into it
+  site/public/: files that go out as they are; site.css, site.js, favicon.svg, fonts/ with their licenses
 
 members:
   main.blood: window entry `hemopod.main`; forks the background tasks, moves News into the state every 100 ms, ends the tasks on close
@@ -45,7 +48,7 @@ members:
 config:
   package.blood: package manifest, FFI symbol grants for kernel32 and ui
   package.lock: pinned hashes of the ui packages
-  dev.ps1: runs `blood` with the MSVC and Windows SDK paths from ../activate.ps1; adds the `e2e` and `setup` commands
+  dev.ps1: runs `blood` with the MSVC and Windows SDK paths from ../activate.ps1; adds the `e2e`, `setup` and `site` commands
   setup.iss: Inno Setup 6 script; per-user install to %LOCALAPPDATA%\Programs\hemopod, Start menu entry, optional engine start at sign-in, uninstaller
   DOCKER_HOST: environment variable; npipe:////./pipe/NAME selects another engine pipe
 
@@ -55,6 +58,7 @@ commands:
   .\dev.ps1 check | test | lint | e2e
   .\dev.ps1 build hemopod.main -o hemopod.exe
   .\dev.ps1 setup    builds hemopod.exe and dist\setup.exe
+  .\dev.ps1 site [serve]    tests and builds the website into dist\site; serve shows it at http://localhost:8080
   node fake/engine.mjs NAME [MODE]: a fake engine to open the window against
   blood guide | blood guide std | blood guide list: language, stdlib and topic reference
 
