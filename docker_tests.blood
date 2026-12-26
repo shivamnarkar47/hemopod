@@ -119,3 +119,30 @@ test "processor use is a share of all processors of the engine" {
     // Restarted, or read twice in the same instant.
     assert hemopod.docker.cores_between(b, a) == 0.0 && hemopod.docker.cores_between(a, a) == 0.0
 }
+
+test "the Compose labels of a container are kept" {
+    let body = r#"[{"Id":"a","Names":["/x"],"Image":"x","State":"exited","Status":"Exited (0)","Ports":[],"Labels":{"com.docker.compose.project":"p","com.docker.compose.service":"api","com.docker.compose.oneoff":"True","com.docker.compose.depends_on":"db:service_healthy:false"}},{"Id":"b","Names":["/y"],"Image":"x","State":"exited","Status":"Exited (0)","Ports":[],"Labels":{"com.docker.compose.project":"p","com.docker.compose.oneoff":"False"}}]"#
+    provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+        let all = hemopod.docker.list()?
+        assert all[0].service == "api" && all[0].once && all[0].depends_on == "db:service_healthy:false"
+        assert all[1].service == "" && !all[1].once && all[1].depends_on == ""
+    }
+}
+
+priv fn looked(state: str) -> hemopod.docker.Life from {} fails { hemopod.docker.Error } {
+    provide { hemopod.docker.Engine.Canned("${OK}{\"Id\":\"a\",\"State\":${state},\"Config\":{}}") } { hemopod.docker.look("a")? }
+}
+
+test "the state of a container is read with its health and exit code" {
+    assert looked(r#"{"Status":"created","ExitCode":0,"StartedAt":"0001-01-01T00:00:00Z"}"#)? == .Fresh
+    assert looked(r#"{"Status":"exited","ExitCode":0,"Health":{"Status":"unhealthy","Log":[]}}"#)? == .Ended(0)
+    assert looked(r#"{"Status":"exited","ExitCode":137}"#)? == .Ended(137)
+    assert looked(r#"{"Status":"dead","ExitCode":0}"#)? == .Ended(1)
+    assert looked(r#"{"Status":"running","ExitCode":0,"Health":null}"#)? == .Up
+    assert looked(r#"{"Status":"running","Health":{"Status":"none"}}"#)? == .Up
+    assert looked(r#"{"Status":"running","Health":{"Status":"starting","FailingStreak":0}}"#)? == .Starting
+    assert looked(r#"{"Status":"running","Health":{"Status":"healthy"}}"#)? == .Healthy
+    assert looked(r#"{"Status":"paused","Health":{"Status":"unhealthy"}}"#)? == .Unhealthy
+    assert looked(r#"{"Status":"restarting","ExitCode":1}"#)? == .Restarting
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container: a\"}") } { assert hemopod.docker.look("a")? == .Gone }
+}

@@ -29,11 +29,14 @@ $app.Refresh()
 if ($app.HasExited) { throw "Hemopod ended after its window opened, code $($app.ExitCode)" }
 "window: $($app.MainWindowTitle)"
 $null = $app.CloseMainWindow()
-if (-not $app.WaitForExit(15000)) { $app.Kill(); throw 'Hemopod did not close' }
+# With a notification area it goes on behind its icon, and the uninstaller has to end it.
+$stays = -not $app.WaitForExit(5000)
+"after its window closed: $(if ($stays) { 'stays in the notification area' } else { 'ended' })"
 
 Invoke-Silent (Get-Item "$home_\unins000.exe").FullName
 # The uninstaller finishes in a copy of itself.
 $until = (Get-Date).AddSeconds(20)
 while ((Test-Path "$home_\hemopod.exe") -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 250 }
 if (Test-Path "$home_\hemopod.exe") { throw 'the uninstaller left hemopod.exe' }
+if (-not $app.WaitForExit(5000)) { $app.Kill(); throw 'the uninstaller left Hemopod running' }
 'installed, opened, closed and removed'

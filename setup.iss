@@ -44,3 +44,31 @@ Root: HKCU; Subkey: "{#Run}"; ValueType: none; ValueName: "hemopod engine"; Flag
 
 [Run]
 Filename: "{app}\hemopod.exe"; Description: "Open Hemopod"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ Without a window Hemopod runs on behind its icon. Its hidden window takes WM_CLOSE as Quit. }
+procedure CloseHemopod;
+var
+  Window: HWND;
+  Tries: Integer;
+begin
+  for Tries := 1 to 100 do
+  begin
+    Window := FindWindowByClassName('HemopodTray');
+    if Window = 0 then Break;
+    PostMessage(Window, $0010, 0, 0);
+    Sleep(100);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  CloseHemopod;
+  Result := '';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  CloseHemopod;
+  Result := True;
+end;

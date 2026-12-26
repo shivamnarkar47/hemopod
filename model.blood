@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line
-// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
+// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line; hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
 // [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
@@ -11,6 +11,8 @@ pub const SAMPLE_S: u64 = 2
 /// Seconds the splash takes, and when it starts to give way to the page behind it.
 pub const SPLASH_S: f32 = 2.9
 pub const SPLASH_OUT_S: f32 = 2.4
+/// Seconds a short word stays.
+priv const HINT_S: f32 = 2.5
 /// A slow frame moves the splash on by this much at most, so that no part of it is lost.
 priv const TICK_MOST_S: f32 = 0.05
 
@@ -20,7 +22,7 @@ priv const TICK_MOST_S: f32 = 0.05
 
 /// The parts of the window that scroll.
 @derive(Copy, Eq)
-pub enum Pane { Home, Rail, Log }
+pub enum Pane { Home, Rail, Log, Clean, CleanAsk }
 
 @derive(Copy, Eq)
 pub enum Graph { PcCpu, PcMemory, BoxCpu, BoxMemory }
@@ -37,7 +39,7 @@ pub struct Peek {
 pub enum Whom { Box(u64), Project(u64) }
 
 /// What the user did.
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     /// Opens the page of the container whose `key_of` this is.
     Open(u64)
@@ -57,6 +59,16 @@ pub enum Msg {
     Dismiss
     /// Ends the splash early.
     Skip
+    /// Something on the cleanup page.
+    Clean(hemopod.cleanup.Act)
+    /// Opens or copies the published port `outside` of the container whose `key_of` this is.
+    Port { key: u64, outside: u64 }
+    /// Copies every line of the open log.
+    CopyLog
+    /// Typed in the search field of the home page.
+    Filter(str)
+    /// Sends the keyboard to that field. main.blood does it.
+    Find
 }
 
 /// Resource use of one container. `cores` is `.None` until two readings exist.
@@ -79,6 +91,13 @@ pub enum News {
     Measured(Vec<Usage>)
     /// This PC now, and the processor share since the reading before.
     Sampled { cpu: f32, pc: hemopod.host.Reading }
+    /// How the start or stop of a project moves on.
+    Ordered(Vec<hemopod.order.Word>)
+    Disk(hemopod.disk.Found)
+    /// The browser did not open: `why`.
+    Unopened(str)
+    /// The clipboard took the text, or it did not. `said` tells the user what was copied.
+    Copied { said: str, ok: bool }
 }
 
 /// What a background task has to do.
@@ -90,6 +109,13 @@ pub enum Job {
     Engine(hemopod.desktop.Turn)
     /// Measures these containers until the next Measure.
     Measure(Vec<str>)
+    /// Starts or stops a project in its order.
+    Order(hemopod.order.Round)
+    Clean(hemopod.disk.Chore)
+    /// Opens this address in the browser.
+    Browse(str)
+    /// Puts `text` on the clipboard. Only the window thread can.
+    Copy { text: str, said: str }
 }
 
 /// A container by its id. The name is for the user only.
@@ -124,6 +150,8 @@ pub struct Busy {
     pub act: hemopod.docker.Act
     /// The engine did it, and the list does not show it yet.
     pub done: bool = false
+    /// What it waits for, such as "waiting for db", or "".
+    pub wait: str = ""
 }
 
 /// The newest `HISTORY` values, oldest first, and how many ever came.
@@ -197,9 +225,19 @@ pub struct State {
     /// Points between the log's end and the pane's lower edge. 0 follows new lines.
     pub log_up: f32 = 0.0
     pub look: Option<Peek> = .None
+    pub clean: hemopod.cleanup.Page = hemopod.cleanup.Page {}
+
+    /// The search on the home page, and what it leaves of `groups`.
+    pub filter: str = ""
+    pub shown: Vec<Group> = []
+    /// A short word that leaves by itself, and the seconds it still has.
+    pub hint: str = ""
+    pub hint_s: f32 = 0.0
 
     /// Work the caller takes out and hands to the background.
     pub jobs: Vec<Job> = []
+    /// There is no window, so nothing is measured.
+    pub resting: bool = false
 }
 
 // ----------------------------------------------------------------------------
@@ -242,9 +280,12 @@ pub fn can(s: State, act: hemopod.docker.Act, i: u64) -> bool {
     }
 }
 
-/// True when `act` makes sense for at least one of these rows.
+/// "Start all" leaves out what `compose run` made for one command.
+priv fn spares(s: State, act: hemopod.docker.Act, i: u64) -> bool { act == .Start && s.rows[i].once }
+
+/// True when `act` for a project makes sense for at least one of these rows.
 pub fn can_any(s: State, act: hemopod.docker.Act, rows: Vec<u64>) -> bool {
-    for i in rows { if can(s, act, i) { return true } }
+    for i in rows { if can(s, act, i) && !spares(s, act, i) { return true } }
     false
 }
 
@@ -260,13 +301,26 @@ pub fn working(s: State, rows: Vec<u64>) -> Option<(hemopod.docker.Act, u64)> {
     if first is .Some(act) { .Some((act, n)) } else { .None }
 }
 
+/// The word for a container while an action runs for it, or "".
+pub fn doing(s: State, id: str) -> str {
+    for b in s.busy { if b.id == id { return if b.wait.is_empty() { b.act.doing() } else { b.wait.clone() } } }
+    ""
+}
+
+/// How many of these rows wait for their turn.
+pub fn waiting(s: State, rows: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for i in rows { for b in s.busy { if b.id == s.rows[i].id && !b.wait.is_empty() { n += 1 } } }
+    n
+}
+
 /// The containers of `whom` that `act` makes sense for now.
 priv fn targets_of(s: State, act: hemopod.docker.Act, whom: Whom) -> Vec<Target> {
     let out: Vec<Target> = []
     for i in 0..s.rows.len() {
         let meant = match whom {
             .Box(key) => key_of(s.rows[i].id) == key
-            .Project(key) => key_of(s.rows[i].project) == key
+            .Project(key) => key_of(s.rows[i].project) == key && !spares(s, act, i)
         }
         if meant && can(s, act, i) { out.push(Target { id: s.rows[i].id.clone(), name: s.rows[i].name.clone() }) }
     }
@@ -298,7 +352,8 @@ pub fn question(s: State) -> Question {
             let verb = if e.act == .Restart { "Restart" } else { "Stop" }
             if !e.project.is_empty() {
                 let n = e.targets.len()
-                return Question { verb, title: "${verb} all of ${e.project}?", what: "This stops ${count(n)}. ${if n == 1 { "It stays" } else { "They stay" }} stopped until you start ${if n == 1 { "it" } else { "them" }} again. Other projects keep running." }
+                let late = waiting(s, [i for i in 0..s.rows.len() if s.rows[i].project == e.project])
+                return Question { verb, title: "${verb} all of ${e.project}?", what: "This stops ${count(n)}. ${if n == 1 { "It stays" } else { "They stay" }} stopped until you start ${if n == 1 { "it" } else { "them" }} again.${if late > 0 { " What still waits to start stays stopped." } else { "" }} Other projects keep running." }
             }
             let what = if e.act == .Restart { "It is unavailable until it is up again. The other containers keep running." }
                 else { "It stays stopped until you start it again. The other containers keep running." }
@@ -363,6 +418,7 @@ priv fn rank(g: Group) -> u64 {
 
 priv fn open(mut s: State, id: str, name: str) {
     s.open = true
+    hemopod.cleanup.leave(mut s.clean)
     s.asking = false
     s.look = .None
     s.log_up = 0.0
@@ -390,34 +446,52 @@ priv fn tell(mut s: State, move text: str) {
     s.noticed = true
 }
 
-priv fn perform(mut s: State, act: hemopod.docker.Act, targets: Vec<Target>) {
+/// Runs `act` for all `targets`. Those of a `project` go in its order.
+priv fn perform(mut s: State, act: hemopod.docker.Act, project: str, targets: Vec<Target>) {
     // A notice of actions that still run stays, so that a new one does not hide what failed.
     if s.busy.len() == 0 { s.noticed = false }
     for t in targets {
-        s.busy.push(Busy { id: t.id.clone(), act })
-        s.jobs.push(.Act { id: t.id.clone(), name: t.name.clone(), act })
+        s.busy.push(Busy { id: t.id.clone(), act, wait: if project.is_empty() { "" } else { hemopod.order.WAITING.clone() } })
+        if project.is_empty() { s.jobs.push(.Act { id: t.id.clone(), name: t.name.clone(), act }) }
     }
+    if !project.is_empty() { s.jobs.push(.Order(hemopod.order.plan(act, project, s.rows, [t.id.clone() for t in targets]))) }
 }
 
 /// Moves the splash on. True while there is something new to draw.
 pub fn tick(mut s: State, seconds: f32) -> bool {
+    if s.hint_s > 0.0 {
+        s.hint_s = std.num.max(s.hint_s - seconds, 0.0)
+        if s.hint_s <= 0.0 { return true }
+    }
     if !splashing(s) { return false }
     s.splash = s.splash + std.num.min(seconds, TICK_MOST_S)
     true
 }
 
+/// Hands what the cleanup page wants done to the background.
+priv fn pass_on(mut s: State) { for c in move std.mem.take(mut s.clean.chores) { s.jobs.push(.Clean(move c)) } }
+
 pub fn update(mut s: State, msg: Msg) {
     match msg {
+        .Clean(act) => {
+            // The page grows out of the home page, and only an engine that answers can fill it.
+            if act == .Enter && (s.open || s.asking || !s.loaded) { return }
+            hemopod.cleanup.update(mut s.clean, act)
+            pass_on(mut s)
+        }
         .Close => { if s.open { close(mut s) } }
         .Dismiss => s.noticed = false
         .Skip => s.splash = std.num.max(s.splash, SPLASH_OUT_S)
         .Look(p) => s.look = p
         .Cancel => s.asking = false
+        .Find => {}
         .Scroll { pane, to } => {
             match pane {
                 .Home => s.home_y = to
                 .Rail => s.rail_y = to
                 .Log => s.log_up = to
+                .Clean => s.clean.y = to
+                .CleanAsk => s.clean.ask_y = to
             }
         }
         .Open(key) => {
@@ -425,7 +499,7 @@ pub fn update(mut s: State, msg: Msg) {
                 if key_of(s.rows[i].id) != key { continue }
                 let id = s.rows[i].id.clone()
                 let name = s.rows[i].name.clone()
-                if !s.open || id != s.picked { open(mut s, id, name) }
+                if !s.open || id != s.picked { open(mut s, id, name); pass_on(mut s) }
                 return
             }
         }
@@ -444,12 +518,14 @@ pub fn update(mut s: State, msg: Msg) {
             s.asking = true
         }
         .Do { act, whom } => {
-            if s.asking { return }
+            if s.asking || s.clean.open { return }
+            // A search hides part of a project, and a click must not reach what is hidden.
+            if whom is .Project(_) && !s.filter.is_empty() { return }
             let targets = targets_of(s, act, whom)
             if targets.len() == 0 { return }
-            if act == .Start { perform(mut s, act, targets); return }
             let project = ""
             if whom is .Project(_) { project = project_of(s, targets[0].id) }
+            if act == .Start { perform(mut s, act, project, targets); return }
             s.ask = .Boxes(Errand { act, project, targets })
             s.asking = true
         }
@@ -458,11 +534,33 @@ pub fn update(mut s: State, msg: Msg) {
             s.asking = false
             let act: hemopod.docker.Act = .Stop
             let left: Vec<Target> = []
+            let project = ""
             match s.ask {
                 .EngineOff => { if can_turn(s, .Off) { turn_to(mut s, .Off) }; return }
-                .Boxes(e) => { act = e.act; left = left_of(s, e) }
+                .Boxes(e) => { act = e.act; project = e.project.clone(); left = left_of(s, e) }
             }
-            if left.len() > 0 { perform(mut s, act, left) }
+            if left.len() > 0 { perform(mut s, act, project, left) }
+        }
+        .Port { key, outside } => {
+            if s.asking || s.clean.open { return }
+            for c in s.rows {
+                if key_of(c.id) != key { continue }
+                if hemopod.links.link_to(c, outside) is .Some(l) {
+                    if l.way == .Open { s.jobs.push(.Browse(l.text.clone())) } else { s.jobs.push(.Copy { text: l.text.clone(), said: "Copied ${l.text}" }) }
+                }
+                return
+            }
+        }
+        .CopyLog => {
+            if s.asking || s.lines.len() == 0 { return }
+            let all: Vec<str> = []
+            for l in s.lines { all.push(l.text.clone()) }
+            s.jobs.push(.Copy { text: std.text.join(all, "\n"), said: "Copied ${all.len()} ${if all.len() == 1 { "line" } else { "lines" }}" })
+        }
+        .Filter(text) => {
+            s.filter = text.clone()
+            s.home_y = 0.0
+            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter)
         }
     }
 }
@@ -485,6 +583,7 @@ priv fn follow(mut s: State) {
 
 /// Asks for new measurements when the running containers changed, and forgets those of the others.
 priv fn remeasure(mut s: State) {
+    if s.resting { return }
     let ids: Vec<str> = []
     let kept: Vec<Gauge> = []
     let changed = false
@@ -504,6 +603,29 @@ priv fn remeasure(mut s: State) {
     s.jobs.push(.Measure(ids))
 }
 
+/// The window goes away: ends its page, its question and every measurement.
+pub fn rest(mut s: State) {
+    if s.open { close(mut s) }
+    s.asking = false
+    hemopod.cleanup.leave(mut s.clean)
+    pass_on(mut s)
+    // A window that opens later goes straight to the page, and a notice was seen or comes as a notification.
+    s.splash = SPLASH_S
+    s.noticed = false
+    s.resting = true
+    s.gauges = []
+    s.jobs.push(.Measure([]))
+}
+
+/// The window comes back. The graphs start anew, because nothing was measured in between.
+pub fn wake(mut s: State) {
+    s.resting = false
+    s.pc_cpu = Series {}
+    s.pc_memory = Series {}
+    s.jobs.push(.Poll)
+    remeasure(mut s)
+}
+
 /// Takes in `news`. Returns false when nothing on screen changes.
 pub fn apply(mut s: State, move news: News) -> bool {
     match move news {
@@ -515,10 +637,12 @@ pub fn apply(mut s: State, move news: News) -> bool {
             if !settled && s.loaded && s.trouble.is_empty() && s.rows == rows { return false }
             s.groups = groups(rows)
             s.rows = move rows
+            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter)
             s.loaded = true
             s.trouble = ""
             follow(mut s)
             review(mut s)
+            hemopod.cleanup.seen(mut s.clean, s.rows)
             remeasure(mut s)
             true
         }
@@ -529,8 +653,10 @@ pub fn apply(mut s: State, move news: News) -> bool {
             if offline {
                 s.rows = []
                 s.groups = []
+                s.shown = []
                 s.loaded = false
                 if s.open { close(mut s) }
+                hemopod.cleanup.lost(mut s.clean)
                 remeasure(mut s)
             }
             true
@@ -575,6 +701,30 @@ pub fn apply(mut s: State, move news: News) -> bool {
             s.pc = pc
             s.pc_cpu.add(cpu)
             s.pc_memory.add(pc.memory_used.to_f32())
+            let _ = hemopod.cleanup.wait(mut s.clean, SAMPLE_S)
+            true
+        }
+        .Ordered(words) => {
+            for w in words {
+                match w {
+                    .Waits { id, what } => { for b in mut s.busy { if b.id == id { b.wait = what.clone() } } }
+                    .Free(id) => s.busy.retain { b => b.id != id }
+                    .Told(text) => tell(mut s, text.clone())
+                }
+            }
+            words.len() > 0
+        }
+        .Disk(found) => {
+            let changed = hemopod.cleanup.apply(mut s.clean, move found)
+            pass_on(mut s)
+            changed
+        }
+        .Unopened(why) => {
+            tell(mut s, "Could not open the browser: ${why}")
+            true
+        }
+        .Copied { said, ok } => {
+            if ok { s.hint = said; s.hint_s = HINT_S } else { tell(mut s, "Could not copy: the clipboard is in use") }
             true
         }
     }

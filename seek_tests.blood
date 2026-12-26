@@ -1,0 +1,80 @@
+// [INPUT]: depends on hemopod.model; hemopod.seek
+// [OUTPUT]: provides tests of the container search, of a click on a port and of copying the log
+// [POS]: test sibling of seek.blood, and of the shortcuts in model.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.seek_tests
+
+priv fn box(id: str, project: str, image: str, state: str) -> hemopod.docker.Container {
+    let ports: Vec<hemopod.docker.Port> = [hemopod.docker.Port { inside: 80, outside: 8080 }, hemopod.docker.Port { inside: 5432, outside: 5432 }]
+    hemopod.docker.Container { id: id.clone(), name: "${project}-${id}", project: project.clone(), image: image.clone(), state: state.clone(), status: "", ports }
+}
+
+priv fn home() -> hemopod.model.State {
+    let s = hemopod.model.State {}
+    let _ = hemopod.model.apply(mut s, .Listed([box("tiles", "maps", "nginx", "running"), box("db", "shop", "Postgres:16", "exited"), box("web", "shop", "nginx", "running")]))
+    s.jobs.clear()
+    s
+}
+
+test "the search reads name, project and image, in any case" {
+    let s = home()
+    hemopod.model.update(mut s, .Filter("SHOP"))
+    assert s.shown.len() == 1 && hemopod.seek.count(s.shown) == 2
+    hemopod.model.update(mut s, .Filter("postgres"))
+    assert s.shown.len() == 1 && s.shown[0].live.len() == 0 && s.shown[0].idle.len() == 1
+    hemopod.model.update(mut s, .Filter(" nginx  shop "))
+    assert hemopod.seek.count(s.shown) == 1 && s.rows[s.shown[0].live[0]].id == "web"
+    hemopod.model.update(mut s, .Filter("nowhere"))
+    assert s.shown.len() == 0 && s.groups.len() == 2
+    hemopod.model.update(mut s, .Filter(""))
+    assert hemopod.seek.count(s.shown) == 3
+}
+
+test "a new list goes through the search too" {
+    let s = home()
+    hemopod.model.update(mut s, .Filter("web"))
+    let _ = hemopod.model.apply(mut s, .Listed([box("web", "lab", "x", "running"), box("db", "shop", "x", "running")]))
+    assert hemopod.seek.count(s.shown) == 1 && s.shown[0].name == "lab"
+}
+
+test "nothing acts on a whole project while a search may hide a part of it" {
+    let s = home()
+    hemopod.model.update(mut s, .Filter("web"))
+    hemopod.model.update(mut s, .Do { act: .Stop, whom: .Project(hemopod.model.key_of("shop")) })
+    hemopod.model.update(mut s, .Do { act: .Start, whom: .Project(hemopod.model.key_of("shop")) })
+    assert !s.asking && s.jobs.len() == 0
+    // One container still asks for itself.
+    hemopod.model.update(mut s, .Do { act: .Stop, whom: .Box(hemopod.model.key_of("web")) })
+    assert s.asking
+}
+
+test "a port opens or copies, and does nothing behind a question" {
+    let s = home()
+    let key = hemopod.model.key_of("web")
+    hemopod.model.update(mut s, .Port { key, outside: 8080 })
+    assert s.jobs.len() == 1
+    let url = if s.jobs[0] is .Browse(u) { u.clone() } else { "" }
+    assert url == "http://localhost:8080"
+    hemopod.model.update(mut s, .Port { key, outside: 5432 })
+    let copy = if s.jobs[1] is .Copy { text, .. } { text.clone() } else { "" }
+    assert copy == "localhost:5432"
+    hemopod.model.update(mut s, .Port { key, outside: 1 })
+    hemopod.model.update(mut s, .Do { act: .Stop, whom: .Box(key) })
+    hemopod.model.update(mut s, .Port { key, outside: 8080 })
+    assert s.asking && s.jobs.len() == 2
+}
+
+test "the whole log is copied, and the word about it leaves by itself" {
+    let s = home()
+    hemopod.model.update(mut s, .CopyLog)
+    assert s.jobs.len() == 0
+    s.lines = [hemopod.logs.Line { text: "one", err: false }, hemopod.logs.Line { text: "two", err: true }]
+    hemopod.model.update(mut s, .CopyLog)
+    let copy = if s.jobs[0] is .Copy { text, said } { "${text}|${said}" } else { "" }
+    assert copy == "one\ntwo|Copied 2 lines"
+    let _ = hemopod.model.apply(mut s, .Copied { said: "Copied 2 lines", ok: true })
+    assert s.hint_s > 0.0 && !s.noticed
+    assert hemopod.model.tick(mut s, 10.0) && s.hint_s <= 0.0
+    let _ = hemopod.model.apply(mut s, .Copied { said: "x", ok: false })
+    assert s.noticed
+}

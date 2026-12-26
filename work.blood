@@ -1,11 +1,13 @@
-// [INPUT]: depends on hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks
-// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine
+// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
+// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop
 // [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.work
 
 /// Time between two reads of the container list.
 priv const POLL_NS: u64 = 2_000_000_000
+/// The same without a window. What events.blood sees makes for a read at once.
+priv const QUIET_POLL_NS: u64 = 10_000_000_000
 /// Time between two reads of the open log.
 priv const LOG_NS: u64 = 1_000_000_000
 
@@ -23,25 +25,34 @@ pub struct Deed {
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, move job: hemopod.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, trips: std.sync.Channel<str>, move job: hemopod.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
         .Watch(id) => { let _ = watch.try_send(move id) }
-        .Act { id, name, act } => { let _ = deeds.try_send(Deed { id, name, act }) }
+        .Act { id, name, act } => {
+            // A project on its way up has to know that one of its containers goes down.
+            if act != .Start { let _ = calls.try_send(.Halt { id: id.clone(), back: act == .Restart }) }
+            let _ = deeds.try_send(Deed { id, name, act })
+        }
         .Engine(turn) => { let _ = turns.try_send(turn) }
         .Measure(ids) => { let _ = targets.try_send(move ids) }
+        .Order(round) => { let _ = calls.try_send(.Begin(move round)) }
+        .Clean(chore) => { let _ = chores.try_send(move chore) }
+        .Browse(url) => { let _ = trips.try_send(move url) }
+        // The window thread did it already.
+        .Copy { .. } => {}
     }
 }
 
-/// Reads the list now, on every poke, and every `POLL_NS`.
-pub fn poll_loop(news: std.sync.Channel<hemopod.model.News>, poke: std.sync.Channel<u8>) needs { hemopod.docker.Engine } {
+/// Reads the list now, on every poke, and every `POLL_NS`, or every `QUIET_POLL_NS` while `quiet`.
+pub fn poll_loop(news: std.sync.Channel<hemopod.model.News>, poke: std.sync.Channel<u8>, quiet: std.sync.Atomic<bool>) needs { hemopod.docker.Engine } {
     loop {
         let found: hemopod.model.News = try { .Listed(hemopod.docker.list()?) } catch {
             hemopod.docker.Error.Offline => .ListFailed { why: hemopod.docker.Error.Offline.words(), offline: true }
             e => .ListFailed { why: e.words(), offline: false }
         }
         if news.send(move found).is_err() { return }
-        if poke.recv_timeout(POLL_NS) is .Err(.Closed) { return }
+        if poke.recv_timeout(if quiet.load(.Relaxed) { QUIET_POLL_NS } else { POLL_NS }) is .Err(.Closed) { return }
     }
 }
 
@@ -80,6 +91,15 @@ pub fn act_loop(news: std.sync.Channel<hemopod.model.News>, deeds: std.sync.Chan
         let deed = try { deeds.recv()? } catch { std.sync.ChannelClosed {} => return }
         let why = try { hemopod.docker.act(deed.id, deed.act)?; "" } catch { e => e.words() }
         if news.send(.Acted { id: deed.id.clone(), name: deed.name.clone(), act: deed.act, why }).is_err() { return }
+    }
+}
+
+/// Opens addresses in the browser.
+pub fn trip_loop(news: std.sync.Channel<hemopod.model.News>, trips: std.sync.Channel<str>) needs { hemopod.desktop.Shell, std.sys.Process } {
+    loop {
+        let url = try { trips.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let why = hemopod.desktop.browse(url)
+        if !why.is_empty() && news.send(.Unopened(why)).is_err() { return }
     }
 }
 
@@ -132,14 +152,19 @@ pub fn meter_loop(news: std.sync.Channel<hemopod.model.News>, targets: std.sync.
     }
 }
 
-/// Reads this PC every `PC_MS`.
-pub fn pc_loop(news: std.sync.Channel<hemopod.model.News>, drive: str) needs { hemopod.host.Kernel, std.tasks.Tasks } {
+/// Reads this PC every `PC_MS`, but not while `quiet`.
+pub fn pc_loop(news: std.sync.Channel<hemopod.model.News>, drive: str, quiet: std.sync.Atomic<bool>) needs { hemopod.host.Kernel, std.tasks.Tasks } {
     let machine = hemopod.host.open(drive)
     let before = hemopod.host.read(machine)
     let pause = PC_FIRST_MS
     loop {
         try { std.tasks.sleep(std.time.millis(pause))? } catch { std.tasks.Cancelled {} => return }
         pause = PC_MS
+        if quiet.load(.Relaxed) {
+            // The first figure afterwards must not cover the time without a window.
+            before = hemopod.host.read(machine)
+            continue
+        }
         let pc = hemopod.host.read(machine)
         if news.send(.Sampled { cpu: hemopod.host.cpu_share(before, pc), pc }).is_err() { return }
         before = pc
@@ -210,5 +235,54 @@ pub fn turn_loop(news: std.sync.Channel<hemopod.model.News>, turns: std.sync.Cha
         let turn = try { turns.recv()? } catch { std.sync.ChannelClosed {} => return }
         let why = try { turned(root, turn)? } catch { std.tasks.Cancelled {} => return }
         if news.send(.Turned { turn, why }).is_err() { return }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Disk cleanup
+// ----------------------------------------------------------------------------
+
+/// What came first: the end of the read, or the next chore.
+priv enum First {
+    Found(hemopod.disk.Found)
+    Next(hemopod.disk.Chore)
+    Quit
+}
+
+priv fn scanned() -> First needs { hemopod.docker.Engine, std.sys.Clock } {
+    try { .Found(.Scanned(hemopod.disk.scan()?)) } catch { e => .Found(.ScanFailed(e.words())) }
+}
+
+priv fn next_chore(chores: std.sync.Channel<hemopod.disk.Chore>) -> First {
+    try { .Next(chores.recv()?) } catch { std.sync.ChannelClosed {} => .Quit }
+}
+
+/// Reads what Docker takes up, and deletes one thing after the other. Any new chore ends a read that still runs:
+/// this is how leaving the page cancels it. A delete always runs to its end.
+pub fn clean_loop(news: std.sync.Channel<hemopod.model.News>, chores: std.sync.Channel<hemopod.disk.Chore>)
+    needs { hemopod.docker.Engine, std.sys.Clock, std.tasks.Tasks }
+{
+    let first = next_chore(chores)
+    loop {
+        let .Next(chore) = move first else { return }
+        let found: Option<hemopod.disk.Found> = .None
+        match move chore {
+            .Leave => {}
+            .Scan => {
+                let won = race { scanned(), next_chore(chores) }
+                match move won {
+                    .Found(f) => { found = .Some(move f) }
+                    .Next(c) => { first = .Next(move c); continue }
+                    .Quit => return
+                }
+            }
+            .ClearCache => {
+                found = .Some(try { .Done { why: "", freed: .Some(hemopod.disk.clear_cache()?) } } catch { e => .Done { why: e.words(), freed: .None } })
+            }
+            .DropImage(t) => { found = .Some(.Done { why: hemopod.disk.remove_image(t), freed: .None }) }
+            .DropVolume(t) => { found = .Some(.Done { why: hemopod.disk.remove_volume(t), freed: .None }) }
+        }
+        if move found is .Some(f) { if news.send(.Disk(move f)).is_err() { return } }
+        first = next_chore(chores)
     }
 }

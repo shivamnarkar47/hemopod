@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model (State, groups, gauges); hemopod.board; hemopod.parts; hemopod.theme; hemopod.words
-// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, TILE_PAD, TILE_GAP, spot(state, plan)
+// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, TILE_PAD, TILE_GAP, spot(state, plan), disk_face, disk_spot(w)
 // [POS]: the home page: this PC on top, then the containers by project, each with its stop or start. view.blood lays the page of one container over it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.home
@@ -8,6 +8,9 @@ namespace hemopod.home
 priv const GUTTER: f32 = 8.0
 priv const PC_H: f32 = 122.0
 priv const PC_GRAPH_H: f32 = 44.0
+priv const CARD_PAD: ui.Insets = ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 0.0, specified: true }
+/// The line with the search field.
+priv const FIND_H: f32 = 46.0
 priv const TROUBLE_H: f32 = 52.0
 /// The line with the engine at the end of the list.
 priv const FOOT_H: f32 = 58.0
@@ -35,11 +38,11 @@ pub fn plan(s: hemopod.model.State, w: f32, h: f32, mut v: ui.View<hemopod.model
     let inner = w - 2.0 * hemopod.board.PAD
     let cols = hemopod.board.columns(inner)
     let bar = v.spring("trouble", if s.trouble.is_empty() { 0.0 } else { TROUBLE_H }, hemopod.theme.FOLD)
-    let list_top = hemopod.board.PAD + PC_H + 14.0 + bar
+    let list_top = hemopod.board.PAD + PC_H + 14.0 + FIND_H + bar
     let sections: Vec<hemopod.board.Section> = []
     let top: f32 = 0.0
-    for g in s.groups {
-        let unfolded = v.spring("fold ${g.name}", if s.unfolded.contains(g.name) { 1.0 } else { 0.0 }, hemopod.theme.FOLD)
+    for g in s.shown {
+        let unfolded = v.spring("fold ${g.name}", if s.unfolded.contains(g.name) || !s.filter.is_empty() { 1.0 } else { 0.0 }, hemopod.theme.FOLD)
         let one = hemopod.board.section_of(g.live.len(), g.idle.len(), unfolded, cols, top)
         top = top + one.h
         sections.push(one)
@@ -54,11 +57,11 @@ pub fn plan(s: hemopod.model.State, w: f32, h: f32, mut v: ui.View<hemopod.model
 pub fn spot(s: hemopod.model.State, p: Plan) -> Option<ui.Rect> {
     let row = hemopod.model.picked_row(s)
     let .Some(i) = row else { return .None }
-    for gi in 0..s.groups.len() {
+    for gi in 0..s.shown.len() {
         let sec = p.sections[gi]
-        let found: Option<ui.Rect> = if hemopod.board.rank_in(s.groups[gi].live, i) is .Some(n) {
+        let found: Option<ui.Rect> = if hemopod.board.rank_in(s.shown[gi].live, i) is .Some(n) {
             .Some(hemopod.board.place(n, p.cols, p.tile_w, sec.top + hemopod.board.HEAD_H))
-        } else if hemopod.board.rank_in(s.groups[gi].idle, i) is .Some(n) && sec.idle_h > 1.0 {
+        } else if hemopod.board.rank_in(s.shown[gi].idle, i) is .Some(n) && sec.idle_h > 1.0 {
             .Some(hemopod.board.place(n, p.cols, p.tile_w, sec.idle_top))
         } else { .None }
         if found is .Some(r) {
@@ -68,6 +71,12 @@ pub fn spot(s: hemopod.model.State, p: Plan) -> Option<ui.Rect> {
         }
     }
     .None
+}
+
+/// Where the Disk card is, in a window `w` wide. The cleanup page grows from it.
+pub fn disk_spot(w: f32) -> ui.Rect {
+    let card_w = (w - 2.0 * hemopod.board.PAD - 2.0 * hemopod.board.GAP) / 3.0
+    ui.Rect.new(hemopod.board.PAD + 2.0 * (card_w + hemopod.board.GAP), hemopod.board.PAD, card_w, PC_H)
 }
 
 // ----------------------------------------------------------------------------
@@ -90,9 +99,31 @@ priv fn caption(name: str, note: str, k: hemopod.theme.Look, mut v: ui.View<hemo
     }
 }
 
+/// The inside of the Disk card, `card_w` wide. The cleanup page that grows out of the card starts with the same face.
+pub fn disk_face(s: hemopod.model.State, card_w: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let ready = s.pc_cpu.count > 0
+    v.col("disk_face", ui.Box { h: .Fixed(PC_H), gap: 2.0, pad: CARD_PAD }) { mut v =>
+        let used = if s.pc.disk_total == 0 { 0.0 } else { 1.0 - s.pc.disk_free.to_f32() / s.pc.disk_total.to_f32() }
+        let (ink, word, style) = if used >= DISK_DANGER { (hemopod.theme.danger(), "Almost full", k.bad) }
+            else if used >= DISK_WARN { (hemopod.theme.warning(), "Filling up", k.warn) }
+            else { (hemopod.theme.memory(), "", k.small) }
+        caption("Disk", "", k, mut v)
+        v.text("figure", if ready { "${hemopod.words.size(s.pc.disk_free)} free" } else { "" }, k.figure)
+        v.space()
+        v.row("state", ui.Box { align: .Center }) { mut v =>
+            v.text("used", if ready { "${hemopod.words.percent(used)} of ${hemopod.words.size(s.pc.disk_total)}" } else { "" }, k.small)
+            v.space()
+            v.text("word", word, style)
+        }
+        v.spacer("s1", .Fill, .Fixed(6.0))
+        hemopod.parts.meter(mut v, "meter", used, card_w - 32.0, ink)
+        v.spacer("s2", .Fill, .Fixed(14.0))
+    }
+}
+
 priv fn pc_cards(s: hemopod.model.State, w: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let card_w = (w - 2.0 * hemopod.board.GAP) / 3.0
-    let box = ui.Box { w: .Fixed(card_w), h: .Fixed(PC_H), gap: 2.0, style: k.card, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 0.0, specified: true } }
+    let box = ui.Box { w: .Fixed(card_w), h: .Fixed(PC_H), gap: 2.0, style: k.card, pad: CARD_PAD }
     let graph_w = card_w - 32.0
     let ready = s.pc_cpu.count > 0
     v.row("pc", ui.Box { gap: hemopod.board.GAP }) { mut v =>
@@ -118,22 +149,11 @@ priv fn pc_cards(s: hemopod.model.State, w: f32, k: hemopod.theme.Look, mut v: u
             v.space()
             hemopod.parts.graph(mut v, "graph", .PcMemory, s.pc_memory, std.num.max(s.pc.memory_total.to_f32(), 1.0), graph_w, PC_GRAPH_H, hemopod.theme.memory(), s.look)
         }
-        v.col("disk", box) { mut v =>
-            let used = if s.pc.disk_total == 0 { 0.0 } else { 1.0 - s.pc.disk_free.to_f32() / s.pc.disk_total.to_f32() }
-            let (ink, word, style) = if used >= DISK_DANGER { (hemopod.theme.danger(), "Almost full", k.bad) }
-                else if used >= DISK_WARN { (hemopod.theme.warning(), "Filling up", k.warn) }
-                else { (hemopod.theme.memory(), "", k.small) }
-            caption("Disk", if ready { "of ${hemopod.words.size(s.pc.disk_total)}" } else { "" }, k, mut v)
-            v.text("figure", if ready { "${hemopod.words.size(s.pc.disk_free)} free" } else { "" }, k.figure)
-            v.space()
-            v.row("state", ui.Box { align: .Center }) { mut v =>
-                v.text("used", if ready { "${hemopod.words.percent(used)} used" } else { "" }, k.small)
-                v.space()
-                v.text("word", word, style)
+        v.stack("disk", ui.Box { w: .Fixed(card_w), h: .Fixed(PC_H), style: k.card }) { mut v =>
+            disk_face(s, card_w, k, mut v)
+            v.row("cleanup", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: 7.0, right: 4.0, bottom: 0.0, specified: true } }) { mut v =>
+                if s.loaded { hemopod.parts.small_button(mut v, "open", "Clean up Docker", !s.open && !s.clean.open, .Clean(.Enter)) }
             }
-            v.spacer("s1", .Fill, .Fixed(6.0))
-            hemopod.parts.meter(mut v, "meter", used, graph_w, ink)
-            v.spacer("s2", .Fill, .Fixed(14.0))
         }
     }
 }
@@ -144,11 +164,20 @@ priv fn pc_cards(s: hemopod.model.State, w: f32, k: hemopod.theme.Look, mut v: u
 
 /// The state word a tile shows, or "" when the container simply runs. True marks a fault.
 priv fn remark(s: hemopod.model.State, c: hemopod.docker.Container) -> (str, bool) {
-    if hemopod.model.busy_with(s, c.id) is .Some(act) { return (act.doing(), false) }
+    let doing = hemopod.model.doing(s, c.id)
+    if !doing.is_empty() { return (doing, false) }
     if c.state != "running" { return (c.state.clone(), c.state == "dead" || c.state == "restarting") }
     if c.status.contains("(unhealthy)") { return ("unhealthy", true) }
     if c.status.contains("(health: starting)") { return ("starting", false) }
     ("", false)
+}
+
+/// The first published port, which a click opens or copies, and how many more there are.
+priv fn port(c: hemopod.docker.Container, mut v: ui.View<hemopod.model.Msg>) {
+    let all = hemopod.links.links(c)
+    if all.len() == 0 { return }
+    let more = if all.len() > 1 { " +${all.len() - 1}" } else { "" }
+    hemopod.parts.port(mut v, all[0], ":${all[0].outside}${more}", hemopod.model.key_of(c.id))
 }
 
 /// The inside of the tile of row `i`. The page that grows out of a tile starts with the same face.
@@ -172,7 +201,7 @@ pub fn tile_face(s: hemopod.model.State, c: hemopod.docker.Container, i: u64, k:
             v.text("memory", hemopod.words.size(s.gauges[g].memory.last().to_u64()), k.muted)
         }
         v.space()
-        v.text("port", hemopod.words.first_port(c), k.small)
+        port(c, mut v)
     }
 }
 
@@ -221,39 +250,46 @@ priv fn sum_of(s: hemopod.model.State, g: hemopod.model.Group) -> Option<(f32, f
 
 priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let sec = p.sections[gi]
-    let live = s.groups[gi].live.len()
-    let idle = s.groups[gi].idle.len()
-    let open = s.unfolded.contains(s.groups[gi].name)
-    let all = s.groups[gi].live.clone()
-    for i in s.groups[gi].idle { all.push(i) }
+    let live = s.shown[gi].live.len()
+    let idle = s.shown[gi].idle.len()
+    let open = s.unfolded.contains(s.shown[gi].name)
+    let all = s.shown[gi].live.clone()
+    for i in s.shown[gi].idle { all.push(i) }
     let work = hemopod.model.working(s, all)
-    v.col(s.groups[gi].name, ui.Box { h: .Fixed(sec.h) }) { mut v =>
+    v.col(s.shown[gi].name, ui.Box { h: .Fixed(sec.h) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(hemopod.board.HEAD_H), align: .Center, gap: 10.0 }) { mut v =>
-            v.text("name", s.groups[gi].name, k.head)
+            v.text("name", s.shown[gi].name, k.head)
             v.text("live", if live == 0 { "not running" } else { "${live} running" }, k.muted)
-            if work is .Some((act, n)) { v.text("work", "${n} ${act.doing()}", k.warn) }
+            if work is .Some((act, n)) {
+                let late = hemopod.model.waiting(s, all)
+                let text = if late == 0 { "${n} ${act.doing()}" } else if n > late { "${n - late} ${act.doing()}, ${late} waiting" } else { "${late} waiting" }
+                v.text("work", text, k.warn)
+            }
             v.space()
-            if sum_of(s, s.groups[gi]) is .Some((cpu, memory)) {
+            if sum_of(s, s.shown[gi]) is .Some((cpu, memory)) {
                 v.text("sum", "${hemopod.words.percent(cpu)} CPU   ${hemopod.words.size(memory.to_u64())}", k.muted)
             }
-            let whom = hemopod.model.Whom.Project(hemopod.model.key_of(s.groups[gi].name))
-            if live > 0 {
-                hemopod.parts.small_button(mut v, "stop", "Stop all", !s.open && hemopod.model.can_any(s, .Stop, s.groups[gi].live), .Do { act: .Stop, whom })
+            let whom = hemopod.model.Whom.Project(hemopod.model.key_of(s.shown[gi].name))
+            // A search may hide a part of the project, so nothing here acts on all of it then.
+            if !s.filter.is_empty() {
+            } else if live > 0 {
+                hemopod.parts.small_button(mut v, "stop", "Stop all", !s.open && hemopod.model.can_any(s, .Stop, s.shown[gi].live), .Do { act: .Stop, whom })
             } else {
-                hemopod.parts.small_button(mut v, "start", "Start all", !s.open && hemopod.model.can_any(s, .Start, s.groups[gi].idle), .Do { act: .Start, whom })
+                hemopod.parts.small_button(mut v, "start", "Start all", !s.open && hemopod.model.can_any(s, .Start, s.shown[gi].idle), .Do { act: .Start, whom })
             }
         }
         v.col("live_tiles", ui.Box { h: .Fixed(hemopod.board.block(live, p.cols)) }) { mut v =>
-            tiles(s, p, s.groups[gi].live, sec.top + hemopod.board.HEAD_H, 1.0, hide, k, mut v)
+            tiles(s, p, s.shown[gi].live, sec.top + hemopod.board.HEAD_H, 1.0, hide, k, mut v)
         }
         if idle > 0 {
             v.row("fold", ui.Box { h: .Fixed(hemopod.board.FOLD_H) }) { mut v =>
-                hemopod.parts.small_button(mut v, "toggle", if open { "Hide ${idle} stopped" } else { "Show ${idle} stopped" }, true, .Fold(hemopod.model.key_of(s.groups[gi].name)))
+                if !s.filter.is_empty() { v.text("stopped", "${idle} stopped", k.muted) }
+                else { hemopod.parts.small_button(mut v, "toggle", if open { "Hide ${idle} stopped" } else { "Show ${idle} stopped" }, true, .Fold(hemopod.model.key_of(s.shown[gi].name))) }
             }
             if sec.idle_h > 0.5 {
                 let clip = v.style(ui.Style { clip_children: true })
                 v.col("idle_tiles", ui.Box { h: .Fixed(sec.idle_h), style: clip }) { mut v =>
-                    tiles(s, p, s.groups[gi].idle, sec.idle_top, 0.75, hide, k, mut v)
+                    tiles(s, p, s.shown[gi].idle, sec.idle_top, 0.75, hide, k, mut v)
                 }
             }
         }
@@ -269,6 +305,18 @@ priv fn engine(s: hemopod.model.State, k: hemopod.theme.Look, mut v: ui.View<hem
     }
 }
 
+/// The search field. main.blood sends the keyboard there.
+pub fn find_id() -> ui.Id { ui.key("root").child("home").child("find").child("q") }
+
+priv fn find(s: hemopod.model.State, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    v.row("find", ui.Box { h: .Fixed(FIND_H), align: .End, gap: 12.0 }) { mut v =>
+        let look = v.style(ui.Style { bg: .Some(hemopod.theme.surface()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, color: .Some(hemopod.theme.text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
+        v.field("q", "Search containers", s.filter, ui.FieldSpec { w: .Fixed(280.0), h: .Fixed(32.0), style: look }) { move text => .Filter(text) }
+        if !s.filter.is_empty() && s.loaded { v.text("count", "${hemopod.seek.count(s.shown)} of ${s.rows.len()} containers", k.muted) }
+    }
+    if !s.open && !s.asking && !s.filter.is_empty() { v.key(.Escape, ui.Mods {}, .Filter("")) }
+}
+
 // ----------------------------------------------------------------------------
 // Page
 // ----------------------------------------------------------------------------
@@ -278,14 +326,20 @@ pub fn draw(s: hemopod.model.State, p: Plan, hide: bool, k: hemopod.theme.Look, 
     let page = ui.Insets { left: hemopod.board.PAD, top: hemopod.board.PAD, right: GUTTER, bottom: 0.0, specified: true }
     v.col("home", ui.Box { h: .Fill, pad: page }) { mut v =>
         pc_cards(s, p.w, k, mut v)
-        let bar = p.list_top - hemopod.board.PAD - PC_H
+        let bar = p.list_top - hemopod.board.PAD - PC_H - FIND_H
+        find(s, k, mut v)
         let clip = v.style(ui.Style { clip_children: true })
         v.col("between", ui.Box { h: .Fixed(bar), justify: .Center, style: clip }) { mut v =>
             if s.loaded && !s.trouble.is_empty() { v.text("trouble", "${s.trouble}. This list may be out of date.", k.warn) }
         }
-        if s.loaded && s.rows.len() > 0 {
+        if s.loaded && s.rows.len() > 0 && s.shown.len() == 0 {
+            v.col("nothing", ui.Box { h: .Fixed(p.list_h), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                v.text("title", "No container matches “${s.filter}”", k.head)
+                v.text("hint", "The search looks at names, projects and images. Esc clears it.", k.muted)
+            }
+        } else if s.loaded && s.rows.len() > 0 {
             hemopod.parts.scroller(mut v, "projects", .Home, false, p.w, p.list_h, p.total, s.home_y, p.y) { mut v =>
-                for gi in 0..s.groups.len() { project(s, p, gi, hide, k, mut v) }
+                for gi in 0..s.shown.len() { project(s, p, gi, hide, k, mut v) }
                 if s.local { engine(s, k, mut v) }
             }
         } else {

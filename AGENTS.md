@@ -5,15 +5,18 @@ data flow:
   Windows login: HKCU Run -> hemopod.exe --start-engine -> work.start_engine, no window
   window thread: main.blood -> model.update / model.apply -> view.draw
   background tasks: work.blood -> docker.blood -> wire.blood -> npipe.blood -> \\.\pipe\docker_engine, or on macOS usock.blood -> ~/.docker/run/docker.sock, then /var/run/docker.sock
+  start and stop of a project: model.update -> order.plan -> round.round_loop, which steps the plan, waits for health and jobs, and feeds round.crew_loop
   engine on and off: work.turn_loop -> desktop.blood -> Docker Desktop's backend, run without its window; on macOS `docker desktop start|stop --detach`
   this PC: work.pc_loop -> host.blood -> kernel32, or libSystem on macOS
-  between them: channels only. Jobs go out (poke, watch, deeds, targets, turns), News comes back.
+  between them: channels only. Jobs go out (poke, watch, deeds, targets, turns, calls, chores), News comes back.
+  disk cleanup: work.clean_loop -> disk.blood -> docker.blood; one read or one delete at a time
 
 directory:
   icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
   mac/: Hemopod.app and its disk image for macOS (Info.plist, icon.swift, bundle.sh), the install of Blood on a runner, and the launch check (smoke.sh, window.swift)
   .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release; windows.yml does the same for Windows with setup.exe, then publishes the website
   win/: the install of Blood on a Windows runner (install-blood.ps1), and the check that the setup installs, opens and removes Hemopod (smoke.ps1; only on a runner)
+  tray/: the icon in the notification area in C (win.c), and its empty stand-in for macOS (mac.c)
   fake/: stand-in Docker engine and the end-to-end checks that use it
   docs/: screenshots of README.md and of the website, taken against the fake engine
   site/: the website, a package of its own; main.blood writes index.html from page.blood (words and structure) and html.blood (escaping, coloured code), html_tests.blood tests them, serve.mjs shows the result on this PC, publish.sh puts it on the branch gh-pages
@@ -31,23 +34,42 @@ members:
   parts.blood: spring scroller, graph, meter and buttons that the pages share
   board.blood: geometry of the home page as plain numbers; also gives view.blood the tile a page grows from
   theme.blood: colours, springs and text styles
+  cleanup.blood: state and rules of the cleanup page; nothing chosen by itself, targets fixed when asked, one delete at a time, volumes shown only (Page.volumes_on is off); pure, no I/O
+  cleanup_view.blood: draws that page, which grows from the Disk card, and its question
+  disk.blood: what images, volumes and build cache take up, and the only code that deletes; never force, never all, asks the engine again before each delete
   words.blood: percentages, sizes, short container names and ports as text
   work.blood: background loops; list every 2 s, open log every 1 s, measurements every 2 s, three action runners, engine start and stop
   host.blood: kernel32 or Mach readings of this computer; processors, memory, system drive
+  order.blood: start and stop order of a project from the Compose labels; jobs, health, time limits, cycles, who waits for whom; pure, no I/O
+  round.blood: background side of order.blood; one loop for all projects on their way, three crew loops for their actions
   badge.blood: puts the icon and the black title bar on the window, and reads the animation setting of Windows; user32 and dwmapi; does nothing on macOS
   desktop.blood: on Windows launches Docker Desktop's backend with --with-frontend=false, and `docker desktop stop`; answers its docker-users question over \\.\pipe\errorReporter; on macOS finds the docker client and runs its `desktop` command
   docker.blood: Engine API client; service Engine with a Live layer and a Canned test layer, list, act, tail, meter, error wording
+  links.blood: what a click on a published port opens in the browser or copies; pure
+  seek.blood: the container search of the home page; pure
   logs.blood: log frame splitting, escape code removal, wrapping
   wire.blood: one request over the local transport of the system; limits
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation
   usock.blood: the same over a unix socket, for macOS
-  probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID
+  tray.blood: the icon of tray/ for Blood; one instance per engine, menu, notifications
+  resident.blood: what goes on beside the window; icon, notifications, whether a closed window ends the program
+  menu.blood: lines of the icon's menu; pure
+  alerts.blood: which ends of containers are worth a notification, and its words; pure
+  events.blood: reads the engine's events every 2 s, or 4 s without a window
+  settings.blood: settings.json in %LOCALAPPDATA%\hemopod
+  alerts_tests.blood: crash, stop, loop, gathering and repeat tests
+  probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID, all start|stop PROJECT, disk, and drop cache|image|volume with DOCKER_HOST set
   board_tests.blood: column, section height and tile place tests
   desktop_tests.blood: client places and refusal wording tests
   host_tests.blood: one real reading of this computer, processor share tests
   docker_tests.blood: reply, ordering, measurement, error and DOCKER_HOST tests on canned replies
+  links_tests.blood: address, scheme, database port and IPv6 tests
+  seek_tests.blood: search, port click and log copy tests
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
   model_tests.blood: selection, question, action, group action, project, measurement, log following, engine failure and splash clock tests
+  order_tests.blood: labels, order, job, health, limit, cycle and stop tests; random projects against a simulated engine
+  cleanup_tests.blood: every rule between a click and a delete
+  disk_tests.blood: both forms of /system/df, what counts as used, ids and names allowed in a path
   words_tests.blood: figure and name wording tests
   README.md: what hemopod is, how to install and build it, for people
   LICENSE: MIT

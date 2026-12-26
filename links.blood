@@ -1,0 +1,113 @@
+// [INPUT]: depends on hemopod.docker (Container, Port)
+// [OUTPUT]: provides Way, Link, links(container), link_to(container, outside), host_of(ip)
+// [POS]: what a click on a published port does: the address it opens in the browser, or the one it copies. Pure. home.blood, detail.blood and model.blood ask it.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.links
+
+/// Container ports that speak something else than HTTP: SSH, mail, directories, databases, caches and brokers.
+priv const OTHER: Vec<u64> = [
+    21, 22, 25, 53, 110, 143, 389, 465, 587, 636, 993, 995,
+    1433, 1521, 3306, 5432, 6432, 9042, 11211, 26257, 27017, 27018, 27019, 28015, 33060,
+    1883, 2181, 4222, 5671, 5672, 6379, 6380, 7687, 8883, 9092, 9093, 9094, 61616
+]
+priv const PORT_MAX: u64 = 65_535
+
+@derive(Copy, Eq, Show)
+pub enum Way {
+    /// `Link.text` is an address for the browser.
+    Open
+    /// `Link.text` is a host and port for the clipboard.
+    Copy
+    /// Not TCP, or a host address that does not read as one.
+    Nothing
+}
+
+/// One published port.
+@derive(Eq, Show)
+pub struct Link {
+    pub outside: u64
+    pub inside: u64
+    /// The port as "8080:80", PC first.
+    pub label: str
+    pub way: Way
+    pub text: str
+}
+
+/// What a click does, for a screen reader.
+pub fn Link.action(l: Link) -> str {
+    match l.way { .Open => "Open ${l.text}", .Copy => "Copy ${l.text}", .Nothing => l.label.clone() }
+}
+
+// ----------------------------------------------------------------------------
+// Host addresses
+// ----------------------------------------------------------------------------
+
+priv fn is_ipv4(ip: str) -> bool {
+    let parts = ip.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 3 { return false }
+        for i in 0..p.len() { if p.byte(i) < 48 || p.byte(i) > 57 { return false } }
+        if (std.num.parse_u64(p) ?? 256) > 255 { return false }
+    }
+    true
+}
+
+/// Only the characters of an IPv6 address, and enough colons. The browser judges the rest.
+priv fn is_ipv6(ip: str) -> bool {
+    if ip.len() > 45 { return false }
+    let colons: u64 = 0
+    for i in 0..ip.len() {
+        let c = ip.byte(i)
+        if c == 58 { colons += 1 } else if !std.text.is_ascii_hexdigit(c) && c != 46 { return false }
+    }
+    colons >= 2
+}
+
+/// The host of an address that reaches a port published on `ip`, and how good it is: 0 is best. `.None` when `ip` is no address.
+pub fn host_of(ip: str) -> Option<(str, u64)> {
+    if ip.is_empty() || ip == "0.0.0.0" || ip == "::" { return .Some(("localhost", 0)) }
+    if is_ipv4(ip) { return .Some((ip.clone(), 1)) }
+    if is_ipv6(ip) { return .Some(("[${ip}]", 2)) }
+    .None
+}
+
+// ----------------------------------------------------------------------------
+// Ports
+// ----------------------------------------------------------------------------
+
+priv fn link_of(p: hemopod.docker.Port) -> (Link, u64) {
+    let tcp = p.proto == "tcp"
+    let label = if tcp { "${p.outside}:${p.inside}" } else { "${p.outside}:${p.inside}/${p.proto}" }
+    let host = host_of(p.ip)
+    if tcp && host is .Some((name, rank)) {
+        let at = "${name}:${p.outside}"
+        if OTHER.contains(p.inside) { return (Link { outside: p.outside, inside: p.inside, label, way: .Copy, text: at }, rank) }
+        let scheme = if p.inside == 443 || p.inside == 8443 { "https" } else { "http" }
+        return (Link { outside: p.outside, inside: p.inside, label, way: .Open, text: "${scheme}://${at}" }, rank)
+    }
+    (Link { outside: p.outside, inside: p.inside, label, way: .Nothing, text: "" }, 3)
+}
+
+/// The published ports of `c`, each once. The engine lists IPv4 and IPv6 apart, and the easier address wins.
+pub fn links(c: hemopod.docker.Container) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let ranks: Vec<u64> = []
+    for p in c.ports {
+        if p.outside == 0 || p.outside > PORT_MAX { continue }
+        let (link, rank) = link_of(p)
+        let same: Option<u64> = .None
+        for i in 0..out.len() { if out[i].label == link.label { same = .Some(i) } }
+        match same {
+            .None => { out.push(move link); ranks.push(rank) }
+            .Some(i) => { if rank < ranks[i] { out[i] = move link; ranks[i] = rank } }
+        }
+    }
+    out
+}
+
+/// The TCP port `outside` of `c` when a click on it does something.
+pub fn link_to(c: hemopod.docker.Container, outside: u64) -> Option<Link> {
+    for l in links(c) { if l.outside == outside && !(l.way is .Nothing) { return .Some(l.clone()) } }
+    .None
+}

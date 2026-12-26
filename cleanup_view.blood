@@ -1,0 +1,440 @@
+// [INPUT]: depends on hemopod.cleanup (Page and its questions); hemopod.disk (Image, Volume); hemopod.model (State, Msg, key_of); hemopod.home.disk_face; hemopod.parts; hemopod.theme; hemopod.words; hemopod.board
+// [OUTPUT]: provides draw(state, p, look, w, h, view), ask(state, a, look, w, h, view), first_id(page)
+// [POS]: the cleanup page that grows from the Disk card, and its questions. The rules are in cleanup.blood.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.cleanup_view
+
+priv const HEAD_H: f32 = 84.0
+priv const CARD_H: f32 = 84.0
+priv const FOOT_H: f32 = 58.0
+priv const GAP: f32 = 12.0
+priv const ITEM_H: f32 = 46.0
+priv const TITLE_H: f32 = 34.0
+priv const LINE_H: f32 = 17.0
+priv const CHECK: f32 = 16.0
+priv const ASK_W: f32 = 500.0
+priv const NAME_H: f32 = 38.0
+/// The keyboard goes only to what shows, so a question starts with a trace of itself.
+priv const SEEN: f32 = 0.02
+
+priv fn go(act: hemopod.cleanup.Act) -> hemopod.model.Msg { .Clean(act) }
+
+priv fn panel_id() -> ui.Id { ui.key("root").child("clean_ask").child("middle").child("panel") }
+
+/// What gets the keyboard when the question comes up: the field for volumes, else Cancel. Enter does no harm in either.
+pub fn first_id(p: hemopod.cleanup.Page) -> ui.Id {
+    if p.plan.tab == .Volumes { panel_id().child("word") } else { panel_id().child("answers").child("cancel") }
+}
+
+// ----------------------------------------------------------------------------
+// Rows of the list
+// ----------------------------------------------------------------------------
+
+/// A row: a place in the report, a heading, or text that wraps over `lines`.
+priv enum Row {
+    Item(u64)
+    Title(str)
+    Words { text: str, lines: u64, warn: bool }
+}
+
+priv fn height(r: Row) -> f32 {
+    match r {
+        .Item(_) => ITEM_H
+        .Title(_) => TITLE_H
+        .Words { lines, .. } => lines.to_f32() * LINE_H + 7.0
+    }
+}
+
+priv fn say(mut rows: Vec<Row>, text: str, warn: bool, w: f32, mut v: ui.View<hemopod.model.Msg>) {
+    // Words do not break, so a wrapped line holds a little less than its width.
+    let one = v.measure_text(text, ui.Font.sized(12.0, if warn { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
+    rows.push(.Words { text: text.clone(), lines: (one / std.num.max(w - 60.0, 100.0)).to_u64() + 1, warn })
+}
+
+/// What Docker's freed space means for the free space of this PC. Docker Desktop changed this more than once, so no promise.
+priv fn host_note(local: bool) -> str {
+    if !local { return "Whether free space on this PC goes up depends on where this engine keeps its data." }
+    if std.os.target() is .MacOs { return "Docker keeps all of this in one disk image file. It can take a few minutes until macOS shows the space as free." }
+    "Docker can use this space again at once. It keeps everything in one virtual disk file, and depending on your Docker Desktop that file shrinks later or not at all. So free space on this PC may not go up."
+}
+
+priv fn tell_result(s: hemopod.model.State, r: hemopod.cleanup.Result, mut rows: Vec<Row>, w: f32, mut v: ui.View<hemopod.model.Msg>) {
+    let p = s.clean.clone()
+    if r.done > 0 {
+        let size = match r.freed { .Some(n) => hemopod.cleanup.amount(n), .None => "" }
+        let text = if r.tab == .Cache { "Cleared the build cache.${match r.freed { .Some(n) => if n == 0 { " Docker says there was nothing to free." } else { " Docker says it freed ${size}." }, .None => "" }}" }
+            else if r.freed is .Some(_) { "Deleted ${hemopod.cleanup.things(r.tab, r.done)}. Docker's ${if r.tab == .Images { "images" } else { "volumes" }} now take up ${size} less." }
+            else if p.running || p.reading || !p.trouble.is_empty() { "Deleted ${hemopod.cleanup.things(r.tab, r.done)}." }
+            else { "Deleted ${hemopod.cleanup.things(r.tab, r.done)}. The total did not go down: they were empty, share their data with others, or something new came in." }
+        rows.push(.Title(text))
+        if !p.running && r.freed is .Some(n) && n > 0 { say(mut rows, host_note(s.local), false, w, mut v) }
+    }
+    if r.faults.len() > 0 {
+        rows.push(.Title(if r.tab == .Cache { "Could not clear the build cache" } else { "Not deleted: ${r.faults.len()}" }))
+        for f in r.faults { say(mut rows, f, true, w, mut v) }
+    }
+    if r.skipped > 0 { say(mut rows, "Stopped before ${hemopod.cleanup.things(r.tab, r.skipped)}. Nothing happened to ${if r.skipped == 1 { "it" } else { "them" }}.", false, w, mut v) }
+}
+
+/// The rows of the open tab.
+priv fn rows_of(s: hemopod.model.State, r: hemopod.disk.Report, w: f32, mut v: ui.View<hemopod.model.Msg>) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let p = s.clean.clone()
+    if p.result is .Some(got) && got.tab == p.tab { tell_result(s, got, mut rows, w, mut v) }
+    let kept = if r.stopped == 0 { "" } else { " ${r.stopped} stopped ${if r.stopped == 1 { "container keeps its" } else { "containers keep their" }} image and volumes in use. Hemopod does not delete containers." }
+    match p.tab {
+        .Images => {
+            if r.images.len() == 0 { say(mut rows, "Every image is in use by a container.${kept}", false, w, mut v); return rows }
+            say(mut rows, "No container uses these, running or stopped.${kept}", false, w, mut v)
+            for i in 0..r.images.len() {
+                if i == 0 && !r.images[0].loose { rows.push(.Title("With a name")) }
+                if r.images[i].loose && (i == 0 || !r.images[i - 1].loose) { rows.push(.Title("Untagged, left behind by newer builds or pulls")) }
+                rows.push(.Item(i))
+            }
+        }
+        .Volumes => {
+            if r.volumes.len() == 0 { say(mut rows, "Every volume is in use by a container.${kept}", false, w, mut v); return rows }
+            say(mut rows, "Volumes hold the real data of containers, such as databases. No container uses these now, but their data may still matter to you.${kept}", false, w, mut v)
+            for i in 0..r.volumes.len() {
+                if i == 0 && !r.volumes[0].anonymous { rows.push(.Title("Named by you or by Compose")) }
+                if r.volumes[i].anonymous && (i == 0 || !r.volumes[i - 1].anonymous) { rows.push(.Title("Anonymous, named by Docker")) }
+                rows.push(.Item(i))
+            }
+        }
+        .Cache => {
+            say(mut rows, "Docker keeps the steps of your image builds, so that the next build is quick.", false, w, mut v)
+            say(mut rows, "Clearing this makes your next builds slower, because they repeat old steps and may download packages again. It deletes no image, container or volume.", false, w, mut v)
+            say(mut rows, "Steps that an image shares or a running build uses stay.", false, w, mut v)
+        }
+    }
+    rows
+}
+
+/// A name, what goes with it, and its size.
+priv struct Face {
+    key: str
+    name: str
+    note: str
+    size: str
+    bar: str
+    on: bool
+}
+
+/// The parts that are not empty, in one line.
+priv fn joined(parts: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for x in parts { if !x.is_empty() { out.push(x.clone()) } }
+    std.text.join(out, "   ")
+}
+
+priv fn face_of_image(p: hemopod.cleanup.Page, r: hemopod.disk.Report, i: hemopod.disk.Image) -> Face {
+    Face {
+        key: i.id.clone(), name: if i.tags.len() > 1 { "${i.name} and ${i.tags.len() - 1} more" } else { i.name.clone() }, note: hemopod.cleanup.age(i.born_s, r.read_s)
+        size: hemopod.cleanup.amount(i.size), bar: i.bar.clone(), on: p.images.contains(i.id)
+    }
+}
+
+priv fn face_of_volume(p: hemopod.cleanup.Page, r: hemopod.disk.Report, x: hemopod.disk.Volume) -> Face {
+    Face {
+        key: x.name.clone(), name: x.name.clone(), note: joined([if x.project.is_empty() { "" } else { "project ${x.project}" }, hemopod.cleanup.age(x.born_s, r.read_s)])
+        size: match x.size { .Some(n) => hemopod.cleanup.amount(n), .None => "size unknown" }, bar: if p.volumes_on { x.bar.clone() } else { joined(["Shown only", if x.project.is_empty() { "" } else { "project ${x.project}" }, hemopod.cleanup.age(x.born_s, r.read_s)]) }, on: p.volumes.contains(x.name)
+    }
+}
+
+/// The box of a row that can be chosen.
+priv fn check(on: bool, mut v: ui.View<hemopod.model.Msg>) {
+    let style = v.style(ui.Style {
+        bg: .Some(if on { hemopod.theme.brand() } else { hemopod.theme.bg() }), radius: 3.0, border_w: 1.0
+        border: .Some(if on { hemopod.theme.brand() } else { hemopod.theme.muted() })
+    })
+    v.stack("box", ui.Box { w: .Fixed(CHECK), h: .Fixed(CHECK), style }) { mut v =>
+        if on {
+            v.canvas("tick", ui.Size { w: CHECK, h: CHECK }) { mut c, _t =>
+                let ink = ui.canvas.StrokeStyle { width: 2.0, ink: hemopod.theme.text() }
+                c.line(ui.canvas.Pt.new(4.0, 8.4), ui.canvas.Pt.new(7.0, 11.4), ink)
+                c.line(ui.canvas.Pt.new(7.0, 11.4), ui.canvas.Pt.new(12.2, 5.0), ink)
+            }
+        }
+    }
+}
+
+priv fn item(f: Face, on: bool, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    v.stack(f.key, ui.Box { h: .Fixed(ITEM_H) }) { mut v =>
+        let free = f.bar.is_empty()
+        let look = v.style(ui.Style {
+            font: ui.Font.sized(0.0, ui.FACE_REGULAR), bg: .Some(if f.on { hemopod.theme.surface() } else { ui.Color.clear() }), radius: hemopod.theme.CORNER, animate: true
+            hover_bg: if free && on { .Some(hemopod.theme.surface()) } else { .None }, pressed_bg: if free && on { .Some(hemopod.theme.raised()) } else { .None }
+        })
+        let label = joined([f.name.clone(), f.size.clone(), f.note.clone(), f.bar.clone()])
+        if free && on {
+            v.button_box("pick", label, .Fill, .Fill, look, go(.Pick(hemopod.model.key_of(f.key))))
+            v.describe_switch(f.on)
+        } else {
+            v.text_box("pick", label, .Fill, .Fill, look)
+            v.describe(if f.on { ui.DISABLED | ui.CHECKED } else { ui.DISABLED }, "")
+        }
+        let over = v.style(ui.Style { opacity: if free { 1.0 } else { 0.6 }, pad: ui.Insets.xy(10.0, 0.0) })
+        v.row("over", ui.Box { h: .Fill, align: .Center, gap: 12.0, style: over }) { mut v =>
+            v.decorative()
+            if free { check(f.on, mut v) } else { v.spacer("box", .Fixed(CHECK), .Fixed(CHECK)) }
+            v.col("texts", ui.Box { gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.text("name", f.name, k.body)
+                let note = if free { f.note.clone() } else { f.bar.clone() }
+                if !note.is_empty() { v.text("note", note, k.small) }
+            }
+            v.text("size", f.size, k.muted)
+        }
+    }
+}
+
+/// The rows in sight of a pane `h` tall at offset `y`, below a spacer for those above.
+priv fn shown(p: hemopod.cleanup.Page, r: hemopod.disk.Report, rows: Vec<Row>, y: f32, h: f32, on: bool, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let top: f32 = 0.0
+    let skipped: f32 = 0.0
+    let begun = false
+    for n in 0..rows.len() {
+        let tall = height(rows[n])
+        // Rows out of sight only keep their place.
+        if top + tall < y - 80.0 { skipped = skipped + tall; top = top + tall; continue }
+        if top > y + h + 80.0 { break }
+        if !begun { v.spacer("above", .Fill, .Fixed(skipped)); begun = true }
+        match rows[n] {
+            .Item(i) => item(if p.tab == .Images { face_of_image(p, r, r.images[i]) } else { face_of_volume(p, r, r.volumes[i]) }, on, k, mut v)
+            .Title(text) => { v.row_ix(n, ui.Box { h: .Fixed(TITLE_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("title", text, k.strong) } }
+            .Words { text, warn, .. } => { v.row_ix(n, ui.Box { h: .Fixed(tall), pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text_box("words", text, .Fill, .Hug, if warn { k.warn } else { k.muted }) } }
+        }
+        top = top + tall
+    }
+}
+
+priv fn list(s: hemopod.model.State, r: hemopod.disk.Report, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let p = s.clean.clone()
+    let inner = w - 16.0
+    let rows = rows_of(s, r, inner, mut v)
+    let total: f32 = 8.0
+    for one in rows { total = total + height(one) }
+    // Each tab keeps its own place, so that a change of tab does not scroll through the rows.
+    let y = hemopod.parts.glide(mut v, match p.tab { .Images => "clean_images", .Volumes => "clean_volumes", .Cache => "clean_cache" }, p.y, total, h)
+    if p.open && !p.asking { scroll_keys(.Clean, p.y, total, h, mut v) }
+    let on = hemopod.cleanup.can_pick(p)
+    hemopod.parts.scroller(mut v, "list", .Clean, false, inner, h, total, p.y, y) { mut v =>
+        shown(p, r, rows, y, h, on, k, mut v)
+    }
+}
+
+/// The keys that move a list `total` tall in a pane of `h`.
+priv fn scroll_keys(pane: hemopod.model.Pane, now: f32, total: f32, h: f32, mut v: ui.View<hemopod.model.Msg>) {
+    let most = std.num.max(total - h, 0.0)
+    if most <= 0.0 { return }
+    let at = hemopod.parts.clamp(now, 0.0, most)
+    let page = std.num.max(h - ITEM_H, ITEM_H)
+    let none = ui.Mods {}
+    v.key(.PageDown, none, .Scroll { pane, to: std.num.min(at + page, most) })
+    v.key(.PageUp, none, .Scroll { pane, to: std.num.max(at - page, 0.0) })
+    v.key(.Down, none, .Scroll { pane, to: std.num.min(at + ITEM_H, most) })
+    v.key(.Up, none, .Scroll { pane, to: std.num.max(at - ITEM_H, 0.0) })
+}
+
+// ----------------------------------------------------------------------------
+// Head, tabs and foot
+// ----------------------------------------------------------------------------
+
+priv fn head(p: hemopod.cleanup.Page, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center, gap: 12.0 }) { mut v =>
+        hemopod.parts.button(mut v, "back", "‹  All containers", .Plain, true, go(.Leave))
+        v.col("what", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("title", "Disk cleanup", k.title)
+            if !p.trouble.is_empty() && !p.reading { v.text("state", if p.report is .Some(_) { "${p.trouble}. What you see may be out of date." } else { "" }, k.warn) }
+            else { v.text("state", if p.reading && p.report is .Some(_) { "Reading again" } else { "What Docker takes up, and what you can delete" }, k.muted) }
+        }
+        hemopod.parts.button(mut v, "read", "Read again", .Plain, !p.reading && !p.running && !p.asking, go(.Read))
+    }
+}
+
+/// One tab: a kind of thing, what it takes up, and what of it can go.
+priv fn tab(id: hemopod.cleanup.Tab, now: hemopod.cleanup.Tab, words: (str, str, str), w: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let (name, total, free) = words
+    let lit = id == now
+    v.stack(name, ui.Box { w: .Fixed(w), h: .Fixed(CARD_H) }) { mut v =>
+        let look = v.style(ui.Style {
+            font: ui.Font.sized(0.0, ui.FACE_REGULAR), radius: hemopod.theme.CORNER, animate: true, bg: .Some(if lit { hemopod.theme.raised() } else { hemopod.theme.surface() })
+            hover_bg: .Some(hemopod.theme.raised()), pressed_bg: .Some(hemopod.theme.pressed())
+            border_w: 1.0, border: .Some(if lit { hemopod.theme.brand() } else { hemopod.theme.surface() })
+        })
+        v.button_box("show", "${name}, ${total}, ${free}", .Fill, .Fill, look, go(.Show(id)))
+        v.describe(if lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.col("over", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+            v.decorative()
+            v.text("name", name, k.muted)
+            v.text("total", total, k.title)
+            v.text("free", free, k.small)
+        }
+    }
+}
+
+priv fn tabs(p: hemopod.cleanup.Page, r: hemopod.disk.Report, w: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let one = (w - 2.0 * GAP) / 3.0
+    let free = if r.images_free == 0 { "nothing to delete" } else { "about ${hemopod.cleanup.amount(r.images_free)} can go" }
+    let held = if r.volumes.len() == 0 { "all in use" } else { "${hemopod.cleanup.amount(r.volumes_free)} in ${r.volumes.len()} unused" }
+    let old = if r.cache_free == 0 { "nothing to clear" } else { "about ${hemopod.cleanup.amount(r.cache_free)} can go" }
+    v.row("tabs", ui.Box { gap: GAP }) { mut v =>
+        tab(.Images, p.tab, ("Images", hemopod.cleanup.amount(r.images_total), free), one, k, mut v)
+        tab(.Volumes, p.tab, ("Volumes", hemopod.cleanup.amount(r.volumes_total), held), one, k, mut v)
+        tab(.Cache, p.tab, ("Build cache", hemopod.cleanup.amount(r.cache_total), old), one, k, mut v)
+    }
+}
+
+priv fn foot(p: hemopod.cleanup.Page, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    v.row("foot", ui.Box { h: .Fixed(FOOT_H), align: .Center, gap: 8.0 }) { mut v =>
+        if p.running {
+            let left = p.queue.len()
+            let words = if p.all == 1 && p.now.is_empty() { "Clearing the build cache. This can take a few minutes." } else { "Deleting ${p.all - left} of ${p.all}: ${p.now}" }
+            v.col("run", ui.Box { style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("words", words, k.muted) }
+            if p.all > 1 { hemopod.parts.button(mut v, "halt", "Stop after this one", .Plain, left > 0, go(.Halt)) }
+            return
+        }
+        if p.tab == .Volumes && !p.volumes_on {
+            v.text("words", "Hemopod shows volumes but does not delete them. Use docker volume rm NAME.", k.muted)
+            return
+        }
+        let n = hemopod.cleanup.picked(p)
+        let bytes = hemopod.cleanup.chosen_bytes(p)
+        if p.tab == .Cache {
+            v.space()
+            hemopod.parts.button(mut v, "ask", "Clear build cache", .Danger, hemopod.cleanup.can_ask(p), go(.Ask))
+            return
+        }
+        let sum = if n == 0 { "Nothing chosen" }
+            else if bytes == 0 { "${n} chosen" }
+            else if p.tab == .Images { "${n} chosen, frees about ${hemopod.cleanup.amount(bytes)}" }
+            else { "${n} chosen, ${hemopod.cleanup.amount(bytes)}" }
+        v.text("sum", sum, k.muted)
+        let free = hemopod.cleanup.can_pick(p)
+        if n > 0 { hemopod.parts.small_button(mut v, "none", "Clear choice", free, go(.PickNone)) }
+        let loose = hemopod.cleanup.loose_left(p)
+        if p.tab == .Images && loose > 0 { hemopod.parts.small_button(mut v, "loose", "Choose ${loose} untagged", free, go(.PickLoose)) }
+        v.space()
+        hemopod.parts.button(mut v, "ask", if n == 0 { "Delete" } else { "Delete ${hemopod.cleanup.things(p.tab, n)}" }, .Danger, hemopod.cleanup.can_ask(p), go(.Ask))
+    }
+}
+
+/// What shows before the first report.
+priv fn waiting(p: hemopod.cleanup.Page, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    v.col("waiting", ui.Box { h: .Fixed(h), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        if p.reading || p.trouble.is_empty() {
+            v.text("title", if p.waited < 4 { "Asking Docker what takes up space" } else { "Asking Docker what takes up space, ${p.waited} s so far" }, k.head)
+            v.text("hint", "With many images and volumes this can take a minute. Going back cancels it.", k.muted)
+        } else {
+            v.text("title", p.trouble, k.head)
+            v.text("hint", "Nothing was deleted. You can read it again.", k.muted)
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Page
+// ----------------------------------------------------------------------------
+
+priv fn inside(s: hemopod.model.State, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let main_w = w - 2.0 * hemopod.board.PAD
+    v.col("inside", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.xy(hemopod.board.PAD, 0.0) }) { mut v =>
+        head(s.clean, k, mut v)
+        if s.clean.report is .Some(r) {
+            tabs(s.clean, r, main_w, k, mut v)
+            v.spacer("s", .Fill, .Fixed(GAP))
+            list(s, r, main_w, std.num.max(h - HEAD_H - CARD_H - GAP - FOOT_H, 40.0), k, mut v)
+            foot(s.clean, k, mut v)
+        } else {
+            waiting(s.clean, std.num.max(h - 2.0 * HEAD_H, 40.0), k, mut v)
+        }
+    }
+}
+
+/// The page on its way from the Disk card at `from`, `p` = 0, to the whole window, `p` = 1.
+pub fn draw(s: hemopod.model.State, p: f32, from: ui.Rect, k: hemopod.theme.Look, w: f32, h: f32, mut v: ui.View<hemopod.model.Msg>) {
+    let r = hemopod.board.between(from, ui.Rect.new(0.0, 0.0, w, h), p)
+    let shell = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(hemopod.theme.surface(), hemopod.theme.bg(), hemopod.parts.clamp(p * 1.4, 0.0, 1.0)))
+        radius: hemopod.board.lerp(hemopod.theme.CORNER, 0.0, p), clip_children: true
+        shadow_blur: 32.0, shadow_dy: 10.0, shadow_alpha: 0.45 * (1.0 - p)
+    })
+    v.col("clean_at", ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.stack("clean", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: shell }) { mut v =>
+            if p < 0.25 {
+                v.col("face", ui.Box { w: .Fixed(from.w), h: .Fixed(from.h), style: v.style(ui.Style { opacity: 1.0 - p / 0.25 }) }) { mut v =>
+                    hemopod.home.disk_face(s, from.w, k, mut v)
+                }
+            }
+            v.col("fade", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { opacity: hemopod.parts.clamp((p - 0.2) / 0.5, 0.0, 1.0) }) }) { mut v =>
+                inside(s, w, h, k, mut v)
+            }
+        }
+    }
+    if s.clean.open && !s.clean.asking && !s.asking { v.key(.Escape, ui.Mods {}, go(.Leave)) }
+}
+
+// ----------------------------------------------------------------------------
+// The questions
+// ----------------------------------------------------------------------------
+
+priv fn name_rows(faces: Vec<Face>, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    for f in faces {
+        v.col(f.key, ui.Box { h: .Fixed(NAME_H), gap: 1.0, justify: .Center }) { mut v =>
+            v.text("name", f.name, if f.name.len() > 60 { k.small } else { k.body })
+            v.text("note", joined([f.size.clone(), f.note.clone()]), k.small)
+        }
+    }
+}
+
+/// Every target by its full name.
+priv fn names(p: hemopod.cleanup.Page, r: hemopod.disk.Report, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let faces: Vec<Face> = []
+    for t in p.plan.images { for i in r.images { if i.id == t.id { faces.push(face_of_image(p, r, i)) } } }
+    for t in p.plan.volumes { for x in r.volumes { if x.name == t.name { faces.push(face_of_volume(p, r, x)) } } }
+    let total = faces.len().to_f32() * NAME_H
+    let pane = std.num.min(total, h)
+    let y = hemopod.parts.glide(mut v, "clean_ask_y", p.ask_y, total, pane)
+    if p.asking { scroll_keys(.CleanAsk, p.ask_y, total, pane, mut v) }
+    hemopod.parts.scroller(mut v, "names", .CleanAsk, false, ASK_W - 60.0, pane, total, p.ask_y, y) { mut v =>
+        name_rows(faces, k, mut v)
+    }
+}
+
+/// `a` runs from 0, no question, to 1.
+pub fn ask(s: hemopod.model.State, a: f32, k: hemopod.theme.Look, w: f32, h: f32, mut v: ui.View<hemopod.model.Msg>) {
+    let p = s.clean.clone()
+    let q = hemopod.cleanup.question(p)
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: p.asking, bg: .Some(hemopod.theme.scrim(0.7 * hemopod.parts.clamp(a, 0.0, 1.0))) })
+    v.stack("clean_ask", ui.Box { w: .Fixed(w), h: .Fixed(h), style: scrim }) { mut v =>
+        v.rect("behind", ui.Box { w: .Fill, h: .Fill })
+        if p.asking { v.on_click(go(.Cancel)) }
+        v.decorative()
+        let top = h * (if p.plan.tab == .Cache { 0.32 } else { 0.1 }) + (1.0 - a) * 18.0
+        v.row("middle", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true, blocks_input: p.asking, bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(if p.plan.tab == .Volumes { hemopod.theme.danger() } else { hemopod.theme.line() })
+                radius: hemopod.theme.CORNER, pad: ui.Insets.all(22.0), opacity: hemopod.parts.clamp(a, SEEN, 1.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5
+            })
+            v.col("panel", ui.Box { w: .Fixed(ASK_W), gap: 8.0, style: panel }) { mut v =>
+                v.describe_dialog()
+                if p.asking { v.key(.Escape, ui.Mods {}, go(.Cancel)) }
+                v.text("title", q.title, k.head)
+                v.text_box("what", q.what, .Fill, .Hug, k.muted)
+                if p.plan.tab != .Cache && p.report is .Some(r) { names(p, r, h * 0.32, k, mut v) }
+                if p.plan.tab == .Volumes {
+                    v.text("how", "Type ${hemopod.cleanup.CONFIRM_WORD} to confirm", k.strong)
+                    let field = v.style(ui.Style {
+                        bg: .Some(hemopod.theme.bg()), border_w: 1.0, border: .Some(hemopod.theme.muted()), radius: hemopod.theme.CORNER, pad: ui.Insets.xy(10.0, 7.0)
+                        font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(hemopod.theme.text())
+                    })
+                    v.field("word", "Type the word here", p.typed, .{ style: field }, |move text| go(.Type(hemopod.cleanup.pack(text))))
+                }
+                v.spacer("s", .Fill, .Fixed(6.0))
+                v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                    hemopod.parts.button(mut v, "cancel", "Cancel", .Quiet, true, go(.Cancel))
+                    hemopod.parts.button(mut v, "yes", q.verb, .Danger, hemopod.cleanup.can_confirm(p) || !p.asking, go(.Confirm))
+                }
+            }
+        }
+    }
+}

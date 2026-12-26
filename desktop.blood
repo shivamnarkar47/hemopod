@@ -112,6 +112,25 @@ pub fn launch(root: str, turn: Turn) -> str needs { Shell, std.sys.Process, std.
     "hemopod cannot start or stop the engine on this system"
 }
 
+priv const SHOWN: i32 = 1
+
+/// Opens a web address in the user's browser, and returns why that failed, or "".
+pub fn browse(url: str) -> str needs { Shell, std.sys.Process } {
+    if !url.starts_with("http://") && !url.starts_with("https://") { return "${url} is no web address" }
+    if std.os.target() is .Windows {
+        let verb = std.sys.utf8_to_utf16_nul("open")
+        let file = std.sys.utf8_to_utf16_nul(url)
+        let none = std.sys.utf8_to_utf16_nul("")
+        let code = Shell.execute(0, verb.view_of(), file.view_of(), none.view_of(), none.view_of(), SHOWN)
+        return if code > FAILED_TO { "" } else { "Windows refused ${url} (code ${code})" }
+    }
+    let cmd = std.sys.command("/usr/bin/open")
+    std.sys.arg(mut cmd, url)
+    cmd.timeout_ns = CLIENT_LIMIT_NS
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { kind, .. } => { return "cannot run open: ${kind}" } }
+    if out.status is .Code { code: 0 } { "" } else { "macOS refused ${url}" }
+}
+
 // ----------------------------------------------------------------------------
 // Questions Docker Desktop asks on Windows while it starts
 // ----------------------------------------------------------------------------

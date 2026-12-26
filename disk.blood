@@ -1,0 +1,432 @@
+// [INPUT]: depends on hemopod.docker (Engine, Error, reply_of); std.json; std.time.parse_rfc3339; std.sys.Clock
+// [OUTPUT]: provides Report, Image, Volume, ImageTarget, VolumeTarget, Chore, Found, scan(), clear_cache(), remove_image(), remove_volume(), image_id_ok, volume_name_ok, report_of, user_of_image, user_of_volume, users_of
+// [POS]: what images, volumes and build cache take up, and the only code of hemopod that deletes. work.blood calls it from a background task. It never sends force, and it asks the engine again right before each delete.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.disk
+
+/// The engine may have to walk through every volume before it answers.
+priv const SCAN_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 67_108_864, ms: 300_000 }
+/// The questions right before a delete.
+priv const CHECK_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 33_554_432, ms: 30_000 }
+priv const DELETE_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 8_388_608, ms: 600_000 }
+/// `verbose` makes API 1.52 and later send the lists. Older ones ignore it and always send them.
+priv const SCAN_PATH: str = "/system/df?type=image&type=volume&type=build-cache&verbose=1"
+priv const ANONYMOUS: str = "com.docker.volume.anonymous"
+priv const PROJECT: str = "com.docker.compose.project"
+/// The first Docker release. Reproducible builds carry made-up dates before it.
+priv const DOCKER_BORN_S: i64 = 1_363_737_600
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+/// An image no container uses.
+@derive(Eq)
+pub struct Image {
+    pub id: str
+    pub name: str
+    pub tags: Vec<str>
+    /// It has neither a tag nor a digest: what a newer build or pull left behind.
+    pub loose: bool
+    pub size: u64
+    /// The part no other image shares. At least this much is freed.
+    pub own: u64
+    /// Unix seconds, or 0 when unknown.
+    pub born_s: i64
+    /// Why hemopod does not delete it, or "".
+    pub bar: str
+}
+
+/// A volume no container uses.
+@derive(Eq)
+pub struct Volume {
+    pub name: str
+    pub size: Option<u64>
+    /// The engine's own text of when it was made. With the name it tells this volume from a later one.
+    pub made: str
+    pub born_s: i64
+    /// The Compose project, or "".
+    pub project: str
+    pub anonymous: bool
+    pub bar: str
+}
+
+/// Bytes, and the unused images and volumes.
+@derive(Eq)
+pub struct Report {
+    pub images_total: u64 = 0
+    pub images_free: u64 = 0
+    pub volumes_total: u64 = 0
+    pub volumes_free: u64 = 0
+    pub cache_total: u64 = 0
+    pub cache_free: u64 = 0
+    /// Ordered by size. Loose ones come last.
+    pub images: Vec<Image> = []
+    /// Ordered by name. Anonymous ones come last.
+    pub volumes: Vec<Volume> = []
+    /// Containers that do not run. They keep their image and volumes in use.
+    pub stopped: u64 = 0
+    pub read_s: i64 = 0
+}
+
+/// An image as the user saw it when asked.
+@derive(Eq)
+pub struct ImageTarget {
+    pub id: str
+    pub name: str
+    pub tags: Vec<str>
+}
+
+/// A volume as the user saw it when asked.
+@derive(Eq)
+pub struct VolumeTarget {
+    pub name: str
+    pub made: str
+}
+
+/// Work for the background. Each delete is one of these.
+pub enum Chore {
+    Scan
+    /// Ends a scan that still runs.
+    Leave
+    ClearCache
+    DropImage(ImageTarget)
+    DropVolume(VolumeTarget)
+}
+
+pub enum Found {
+    Scanned(Report)
+    ScanFailed(str)
+    /// One delete ended. `why` is "" when it worked. `freed` is set when the engine said how much.
+    Done { why: str, freed: Option<u64> }
+}
+
+// ----------------------------------------------------------------------------
+// API objects. The engine is written in Go and encodes an empty list or map as null.
+// ----------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct WireImage {
+    @std.Json(rename: "Id") id: str
+    @std.Json(rename: "RepoTags") tags: Option<Vec<str>>
+    @std.Json(rename: "RepoDigests") digests: Option<Vec<str>>
+    @std.Json(rename: "Created") created: i64 = 0
+    @std.Json(rename: "Size") size: i64 = 0
+    @std.Json(rename: "SharedSize") shared: i64 = -1
+    @std.Json(rename: "Containers") containers: i64 = -1
+}
+
+@derive(Copy, std.Json)
+priv struct WireUse {
+    @std.Json(rename: "Size") size: i64 = -1
+    @std.Json(rename: "RefCount") refs: i64 = -1
+}
+
+@derive(std.Json)
+priv struct WireVolume {
+    @std.Json(rename: "Name") name: str
+    @std.Json(rename: "Driver") driver: str = ""
+    @std.Json(rename: "CreatedAt") made: str = ""
+    @std.Json(rename: "Labels") labels: Option<Map<str, str>>
+    @std.Json(rename: "UsageData") used: Option<WireUse>
+}
+
+@derive(Copy, std.Json)
+priv struct WireCache {
+    @std.Json(rename: "InUse") in_use: bool = false
+    @std.Json(rename: "Shared") shared: bool = false
+    @std.Json(rename: "Size") size: i64 = 0
+}
+
+@derive(std.Json)
+priv struct WireImages {
+    @std.Json(rename: "TotalSize") total: i64 = 0
+    @std.Json(rename: "TotalCount") count: i64 = 0
+    @std.Json(rename: "Items") items: Option<Vec<WireImage>>
+}
+
+@derive(std.Json)
+priv struct WireVolumes {
+    @std.Json(rename: "TotalCount") count: i64 = 0
+    @std.Json(rename: "Items") items: Option<Vec<WireVolume>>
+}
+
+@derive(std.Json)
+priv struct WireCaches {
+    @std.Json(rename: "TotalCount") count: i64 = 0
+    @std.Json(rename: "Items") items: Option<Vec<WireCache>>
+}
+
+/// Up to API 1.51 the engine sends the first four, from 1.52 the others, and without `verbose` 1.52 sends both.
+@derive(std.Json)
+priv struct WireDisk {
+    @std.Json(rename: "LayersSize") layers: Option<i64>
+    @std.Json(rename: "Images") images: Option<Vec<WireImage>>
+    @std.Json(rename: "Volumes") volumes: Option<Vec<WireVolume>>
+    @std.Json(rename: "BuildCache") cache: Option<Vec<WireCache>>
+    @std.Json(rename: "ImageUsage") image_use: Option<WireImages>
+    @std.Json(rename: "VolumeUsage") volume_use: Option<WireVolumes>
+    @std.Json(rename: "BuildCacheUsage") cache_use: Option<WireCaches>
+}
+
+@derive(std.Json)
+priv struct WireMount {
+    @std.Json(rename: "Name") name: str = ""
+}
+
+@derive(std.Json)
+priv struct WireDigest { digest: str = "" }
+
+/// What a container uses. `ImageID` has no default: without it nobody could tell that an image is in use.
+@derive(std.Json)
+pub struct User {
+    @std.Json(rename: "Id") id: str
+    @std.Json(rename: "Names") names: Option<Vec<str>>
+    @std.Json(rename: "State") state: str = ""
+    @std.Json(rename: "Image") image: str = ""
+    @std.Json(rename: "ImageID") image_id: str
+    @std.Json(rename: "ImageManifestDescriptor") manifest: Option<WireDigest>
+    @std.Json(rename: "Mounts") mounts: Option<Vec<WireMount>>
+}
+
+@derive(std.Json, Copy)
+priv struct WireCleared { @std.Json(rename: "SpaceReclaimed") freed: i64 = 0 }
+
+
+priv fn get(path: str, limit: hemopod.wire.Limit) -> str from {} needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    let reply = hemopod.docker.reply_of(hemopod.docker.Engine.call("GET", path, "", limit)?)?
+    reply.body.into_str_lossy()
+}
+
+// ----------------------------------------------------------------------------
+// Rules: who uses what, and what may go into a request path
+// ----------------------------------------------------------------------------
+
+priv fn is_hex(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+    }
+    !s.is_empty()
+}
+
+/// True for a full image id, "sha256:" and 64 hex digits. A name or a short id could mean another image.
+pub fn image_id_ok(id: str) -> bool {
+    id.len() == 71 && id.starts_with("sha256:") && is_hex(id[7..71].clone())
+}
+
+/// True for a name the engine itself allows: a letter or digit, then letters, digits, "_", "." and "-".
+/// None of these has a meaning in a request path.
+pub fn volume_name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let plain = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        if !plain && (i == 0 || !(c == 95 || c == 46 || c == 45)) { return false }
+    }
+    true
+}
+
+pub fn User.name(u: User) -> str {
+    let names = u.names.clone() ?? []
+    if names.len() == 0 { return u.id.clone() }
+    if names[0].starts_with("/") { names[0][1..names[0].len()].clone() } else { names[0].clone() }
+}
+
+/// The container, running or not, that uses the image `id` with these tags, or `.None`.
+/// A container that only names one of the tags counts too: better one image too many kept than one too few.
+pub fn user_of_image(users: Vec<User>, id: str, tags: Vec<str>) -> Option<str> {
+    for u in users {
+        let same = u.image_id == id || u.image == id || u.image.ends_with("@${id}")
+        let manifest = match u.manifest { .Some(m) => m.digest == id, .None => false }
+        if same || manifest || tags.contains(u.image) || tags.contains("${u.image}:latest") { return .Some(u.name()) }
+    }
+    .None
+}
+
+/// The container, running or not, that uses the volume `name`, or `.None`.
+pub fn user_of_volume(users: Vec<User>, name: str) -> Option<str> {
+    for u in users {
+        for m in u.mounts.clone() ?? [] { if m.name == name { return .Some(u.name()) } }
+    }
+    .None
+}
+
+/// Every container, stopped ones included.
+pub fn users_of(body: str) -> Vec<User> from {} fails { hemopod.docker.Error } {
+    try { std.json.decode<Vec<User>>(body)? } catch { std.json.Bad { field, expected, found, .. } =>
+        fail .Reply("container list: field ${field ?? "?"} wants ${expected}, found ${found}")
+    }
+}
+
+priv fn users() -> Vec<User> from {} needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    users_of(get("/containers/json?all=1", CHECK_LIMIT)?)?
+}
+
+// ----------------------------------------------------------------------------
+// Report
+// ----------------------------------------------------------------------------
+
+priv fn rank(last: bool) -> u64 { if last { 1 } else { 0 } }
+
+priv fn plus(x: i64) -> u64 { if x > 0 { x.to_u64() } else { 0 } }
+
+/// Tags and digests without the "<none>" the engine writes for a missing name.
+priv fn real(names: Option<Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names.clone() ?? [] { if !n.contains("<none>") && !n.starts_with("moby-dangling@") { out.push(n.clone()) } }
+    out
+}
+
+priv fn image_of(w: WireImage) -> Image {
+    let tags = real(w.tags)
+    let digests = real(w.digests)
+    let short = if w.id.len() >= 19 { w.id[7..19].clone() } else { w.id.clone() }
+    let name = if tags.len() > 0 { tags[0].clone() }
+        else if digests.len() > 0 { "${digests[0].split("@")[0]}, no tag" }
+        else { "Untagged ${short}" }
+    let bar = if !image_id_ok(w.id) { "Hemopod does not know this kind of id, so it leaves the image alone." }
+        else if tags.len() > 1 { "Has ${tags.len()} tags: ${std.text.join(tags, ", ")}. Remove all but one with docker rmi first." }
+        else { "" }
+    let own = if w.shared < 0 { 0 } else { plus(w.size - w.shared) }
+    Image { id: w.id.clone(), name, tags, loose: tags.len() == 0 && digests.len() == 0, size: plus(w.size), own, born_s: if w.created < DOCKER_BORN_S { 0 } else { w.created }, bar }
+}
+
+/// Unix seconds of an RFC 3339 text, or 0.
+priv fn seconds_of(text: str) -> i64 {
+    try { std.time.parse_rfc3339(text)?.ns / 1_000_000_000 } catch { std.Malformed { .. } => 0 }
+}
+
+priv fn volume_of(w: WireVolume) -> Volume {
+    let labels = w.labels.clone() ?? Map.new<str, str>()
+    let size: Option<u64> = if w.used is .Some(u) && u.size >= 0 { .Some(u.size.to_u64()) } else { .None }
+    let bar = if w.driver != "local" { "Driver ${w.driver}: its data can be outside this PC. Remove it with docker volume rm." }
+        else if !volume_name_ok(w.name) { "Hemopod does not know this kind of name, so it leaves the volume alone." }
+        else if w.made.is_empty() { "The engine does not say when it was made, so Hemopod could mistake it for another." }
+        else { "" }
+    Volume {
+        name: w.name.clone(), size, made: w.made.clone(), born_s: seconds_of(w.made), project: labels.lookup(PROJECT) ?? ""
+        anonymous: labels.lookup(ANONYMOUS).is_some() || (w.name.len() == 64 && is_hex(w.name)), bar
+    }
+}
+
+/// Puts the reply of /system/df, in the old or the new form, and the containers together.
+pub fn report_of(body: str, users: Vec<User>, now_s: i64) -> Report from {} fails { hemopod.docker.Error } {
+    let w = try { std.json.decode<WireDisk>(body)? } catch { std.json.Bad { field, expected, found, .. } =>
+        fail .Reply("disk use: field ${field ?? "?"} wants ${expected}, found ${found}")
+    }
+    if w.layers is .None && w.image_use is .None { fail .Reply("disk use: no figures for images") }
+    let r = Report { read_s: now_s }
+    let images: Vec<WireImage> = w.images.clone() ?? []
+    let volumes: Vec<WireVolume> = w.volumes.clone() ?? []
+    let caches: Vec<WireCache> = w.cache.clone() ?? []
+    r.images_total = plus(w.layers ?? 0)
+    if w.image_use is .Some(u) {
+        images = u.items.clone() ?? []
+        r.images_total = plus(u.total)
+        if images.len() == 0 && u.count > 0 { fail .Reply("disk use: ${u.count} images, and no list of them") }
+    }
+    if w.volume_use is .Some(u) {
+        volumes = u.items.clone() ?? []
+        if volumes.len() == 0 && u.count > 0 { fail .Reply("disk use: ${u.count} volumes, and no list of them") }
+    }
+    if w.cache_use is .Some(u) {
+        caches = u.items.clone() ?? []
+        if caches.len() == 0 && u.count > 0 { fail .Reply("disk use: ${u.count} build steps, and no list of them") }
+    }
+
+    for i in images {
+        let one = image_of(i)
+        if i.containers > 0 || user_of_image(users, one.id, one.tags) is .Some(_) { continue }
+        if one.bar.is_empty() { r.images_free += one.own }
+        r.images.push(one)
+    }
+    for x in volumes {
+        let one = volume_of(x)
+        r.volumes_total += one.size ?? 0
+        // Without a count nobody knows whether it is in use, so it counts as used.
+        let refs = match x.used { .Some(u) => u.refs, .None => -1 }
+        if refs != 0 || user_of_volume(users, one.name) is .Some(_) { continue }
+        if one.bar.is_empty() { r.volumes_free += one.size ?? 0 }
+        r.volumes.push(one)
+    }
+    for c in caches {
+        r.cache_total += plus(c.size)
+        if !c.in_use && !c.shared { r.cache_free += plus(c.size) }
+    }
+    for u in users { if u.state == "exited" || u.state == "created" || u.state == "dead" { r.stopped += 1 } }
+    r.images.sort_by { a, b =>
+        if a.loose != b.loose { rank(a.loose).cmp(rank(b.loose)) }
+        else if a.size != b.size { b.size.cmp(a.size) } else { a.id.cmp(b.id) }
+    }
+    r.volumes.sort_by { a, b => if a.anonymous != b.anonymous { rank(a.anonymous).cmp(rank(b.anonymous)) } else { a.name.cmp(b.name) } }
+    r
+}
+
+/// Reads what images, volumes and build cache take up now. The containers come last, so that they are the fresher part.
+pub fn scan() -> Report from {} needs { hemopod.docker.Engine, std.sys.Clock } fails { hemopod.docker.Error } {
+    let body = get(SCAN_PATH, SCAN_LIMIT)?
+    let all = users()?
+    report_of(body, all, std.sys.Clock.wall().ns / 1_000_000_000)?
+}
+
+// ----------------------------------------------------------------------------
+// Deletes. Each returns why it did not happen, or "".
+// ----------------------------------------------------------------------------
+
+priv fn send(method: str, path: str) -> str from {} needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    let reply = hemopod.docker.reply_of(hemopod.docker.Engine.call(method, path, "", DELETE_LIMIT)?)?
+    reply.body.into_str_lossy()
+}
+
+/// Clears the build cache that nothing uses, and returns how many bytes the engine freed.
+/// Without `all`, the engine keeps what images share and the parts of the builder itself.
+pub fn clear_cache() -> u64 needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    let body = send("POST", "/build/prune")?
+    let got = try { std.json.decode<WireCleared>(body)? } catch { std.json.Bad { .. } => return 0 }
+    plus(got.freed)
+}
+
+priv fn image_changed(t: ImageTarget) -> str needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    let body = get("/images/${t.id}/json", CHECK_LIMIT)?
+    let now = try { std.json.decode<WireImage>(body)? } catch { std.json.Bad { field, expected, found, .. } =>
+        fail .Reply("image: field ${field ?? "?"} wants ${expected}, found ${found}")
+    }
+    let tags = real(now.tags)
+    let same = now.id == t.id && tags.len() == t.tags.len() && tags.all { x => t.tags.contains(x) }
+    if same { "" } else { "its tags changed since you chose it" }
+}
+
+/// Deletes one image by its id. The engine itself refuses one that is in use or has several tags.
+pub fn remove_image(t: ImageTarget) -> str needs { hemopod.docker.Engine } {
+    if !image_id_ok(t.id) { return "its id is not one Hemopod knows" }
+    if t.tags.len() > 1 { return "it has several tags" }
+    try {
+        let changed = image_changed(t)?
+        if !changed.is_empty() { return changed }
+        if user_of_image(users()?, t.id, t.tags) is .Some(who) { return "container ${who} uses it" }
+        let _ = send("DELETE", "/images/${t.id}")?
+        ""
+    } catch { e => e.words() }
+}
+
+priv fn volume_changed(t: VolumeTarget) -> str needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    let body = get("/volumes/${t.name}", CHECK_LIMIT)?
+    let now = try { std.json.decode<WireVolume>(body)? } catch { std.json.Bad { field, expected, found, .. } =>
+        fail .Reply("volume: field ${field ?? "?"} wants ${expected}, found ${found}")
+    }
+    if now.name == t.name && now.made == t.made && now.driver == "local" { "" } else { "it is not the volume you chose, it was made again since" }
+}
+
+/// Deletes one volume and its data. A volume that was made again under the same name is another one and stays.
+pub fn remove_volume(t: VolumeTarget) -> str needs { hemopod.docker.Engine } {
+    if !volume_name_ok(t.name) { return "its name is not one Hemopod knows" }
+    if t.made.is_empty() { return "the engine did not say when it was made" }
+    try {
+        let changed = volume_changed(t)?
+        if !changed.is_empty() { return changed }
+        if user_of_volume(users()?, t.name) is .Some(who) { return "container ${who} uses it" }
+        let _ = send("DELETE", "/volumes/${t.name}")?
+        ""
+    } catch { e => e.words() }
+}

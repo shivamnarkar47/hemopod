@@ -42,7 +42,10 @@ priv fn home() -> hemopod.model.State {
 /// The ids of the actions that wait for the background, in order.
 priv fn sent(s: hemopod.model.State) -> str {
     let ids: Vec<str> = []
-    for j in s.jobs { if j is .Act { id, act, .. } { ids.push("${act.word()} ${id}") } }
+    for j in s.jobs {
+        if j is .Act { id, act, .. } { ids.push("${act.word()} ${id}") }
+        if j is .Order(r) { for m in r.members { if m.chosen { ids.push("${r.act.word()} ${m.id}") } } }
+    }
     std.text.join(ids, ", ")
 }
 
@@ -400,5 +403,35 @@ test "a group of any size reaches the background whole" {
     s.jobs.clear()
     hemopod.model.update(mut s, all(.Stop, "big"))
     hemopod.model.update(mut s, .Confirm)
-    assert s.jobs.len() == 300 && s.busy.len() == 300
+    assert s.jobs.len() == 1 && s.busy.len() == 300
+    assert s.jobs[0] is .Order(_)
+}
+
+test "start all leaves out what compose run made, and its own tile still starts it" {
+    let s = hemopod.model.State {}
+    let run = boxed("r1", "shop", "exited")
+    run.once = true
+    let _ = hemopod.model.apply(mut s, .Listed([run, boxed("s1", "shop", "exited")]))
+    s.jobs.clear()
+    assert hemopod.model.can_any(s, .Start, [0, 1]) && !hemopod.model.can_any(s, .Start, [0])
+    hemopod.model.update(mut s, all(.Start, "shop"))
+    assert sent(s) == "start s1"
+    hemopod.model.update(mut s, one(.Start, "r1"))
+    assert sent(s) == "start s1, start r1" && s.jobs[1] is .Act { .. }
+}
+
+test "a tile says what its container waits for, and the notice why it never started" {
+    let s = hemopod.model.State {}
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("a", "shop", "exited"), boxed("b", "shop", "exited")]))
+    hemopod.model.update(mut s, all(.Start, "shop"))
+    assert hemopod.model.waiting(s, [0, 1]) == 2 && !hemopod.model.can(s, .Start, 0)
+    assert hemopod.model.apply(mut s, .Ordered([.Waits { id: "a", what: "" }, .Waits { id: "b", what: "waiting for a" }]))
+    assert hemopod.model.doing(s, "a") == "starting" && hemopod.model.doing(s, "b") == "waiting for a" && hemopod.model.waiting(s, [0, 1]) == 1
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("a", "shop", "running"), boxed("b", "shop", "exited")]))
+    let _ = hemopod.model.apply(mut s, .Acted { id: "a", name: "shop-a", act: .Start, why: "" })
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("a", "shop", "running"), boxed("b", "shop", "exited")]))
+    hemopod.model.update(mut s, all(.Stop, "shop"))
+    assert hemopod.model.question(s).what.contains("What still waits to start stays stopped.")
+    assert hemopod.model.apply(mut s, .Ordered([.Free("b"), .Told("shop: b was not started, because a is unhealthy")]))
+    assert hemopod.model.can(s, .Start, 1) && s.noticed && s.notices.len() == 1
 }

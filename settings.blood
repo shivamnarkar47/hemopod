@@ -1,0 +1,41 @@
+// [INPUT]: depends on std.sys.Fs; std.json
+// [OUTPUT]: provides Settings, folder_on(os, app_data, home), load(folder), save(folder, settings)
+// [POS]: what hemopod remembers between two runs, in settings.json of the user's own app data folder. resident.blood reads and writes it.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.settings
+
+/// A field the file does not have keeps its default, so an older file still counts.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Settings {
+    /// Closing the window leaves the icon, which goes on watching.
+    pub keep: bool = true
+    /// The user was told once that the icon stays.
+    pub told: bool = false
+}
+
+priv const FILE: str = "settings.json"
+
+/// Where the file lives, or "" when the system names no such folder: then nothing is remembered.
+pub fn folder_on(os: std.os.Os, app_data: str, home: str) -> str {
+    if os is .Windows { return if app_data.is_empty() { "" } else { "${app_data}/hemopod" } }
+    if home.is_empty() { "" } else { "${home}/Library/Application Support/Hemopod" }
+}
+
+/// Defaults for a missing or broken file.
+pub fn load(folder: str) -> Settings needs { std.sys.Fs } {
+    if folder.is_empty() { return Settings {} }
+    let text = try { std.sys.Fs.read_text("${folder}/${FILE}")? } catch { _ => { return Settings {} } }
+    try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
+}
+
+/// Writes a new file beside the old one and puts it in its place, so that no half file is ever read.
+/// Returns false when it could not. The choice then holds until hemopod ends.
+pub fn save(folder: str, s: Settings) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() { return false }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text("${folder}/${FILE}.new", std.json.encode(s))?
+        std.sys.Fs.rename("${folder}/${FILE}.new", "${folder}/${FILE}")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

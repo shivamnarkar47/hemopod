@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.home; hemopod.detail; hemopod.splash; hemopod.parts; hemopod.theme; hemopod.board; hemopod.model
+// [INPUT]: depends on hemopod.home; hemopod.detail; hemopod.cleanup_view; hemopod.splash; hemopod.parts; hemopod.theme; hemopod.board; hemopod.model
 // [OUTPUT]: provides draw(state, view), cancel_id()
 // [POS]: puts the window together: the home page, the page of one container that grows from its tile, the question before a stop, the notice, and the splash over all of it
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -111,6 +111,14 @@ priv fn notice(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.
     }
 }
 
+/// A short word at the lower edge, such as what was copied.
+priv fn hint(s: hemopod.model.State, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, pad: ui.Insets.xy(16.0, 9.0) })
+    v.row("hint_at", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: h - 60.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("hint", ui.Box { w: .Hug, style: bar }) { mut v => v.text("t", s.hint, k.body) }
+    }
+}
+
 pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
     let k = hemopod.theme.look_of(mut v)
     let w = v.width()
@@ -118,6 +126,8 @@ pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
     let p = v.spring("page", if s.open { 1.0 } else { 0.0 }, hemopod.theme.PAGE)
     let a = v.spring("ask", if s.asking { 1.0 } else { 0.0 }, hemopod.theme.ASK)
     let n = v.spring("notice", if s.noticed { 1.0 } else { 0.0 }, hemopod.theme.ASK)
+    let c = v.spring("clean", if s.clean.open { 1.0 } else { 0.0 }, hemopod.theme.PAGE)
+    let ca = v.spring("clean_ask", if s.clean.asking { 1.0 } else { 0.0 }, hemopod.theme.ASK)
     let plan = hemopod.home.plan(s, w, h, mut v)
     let root = v.style(ui.Style { bg: .Some(hemopod.theme.bg()) })
     let covered = hemopod.model.splashing(s)
@@ -127,14 +137,21 @@ pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
             hemopod.splash.draw(s, w, h, mut v)
             return
         }
-        if p < 1.0 { hemopod.home.draw(s, plan, p > 0.0, k, mut v) }
+        if p < 1.0 && c < 1.0 { hemopod.home.draw(s, plan, p > 0.0, k, mut v) }
+        if c > 0.0 {
+            v.rect("clean_dim", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hemopod.theme.scrim(0.6 * c)) }) })
+            hemopod.cleanup_view.draw(s, c, hemopod.home.disk_spot(w), k, w, h, mut v)
+        }
         if p > 0.0 {
             let dim = v.style(ui.Style { bg: .Some(hemopod.theme.scrim(0.6 * p)) })
             v.rect("dim", ui.Box { h: .Fill, style: dim })
             page(s, p, hemopod.home.spot(s, plan), w, h, k, mut v)
         }
         if n > 0.0 { notice(s, n, w, h, k, mut v) }
+        if s.hint_s > 0.0 && !s.noticed { hint(s, h, k, mut v) }
         if s.asking || a > 0.0 { ask(s, a, w, h, k, mut v) }
+        if s.clean.asking || ca > 0.0 { hemopod.cleanup_view.ask(s, ca, k, w, h, mut v) }
     }
+    if !s.open && !s.asking && !covered { v.key(.Char { ch: 102 }, ui.Mods { cmd: true }, .Find) }
     if s.open && !s.asking { v.key(.Escape, ui.Mods {}, .Close) }
 }

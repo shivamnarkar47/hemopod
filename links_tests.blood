@@ -1,0 +1,70 @@
+// [INPUT]: depends on hemopod.links
+// [OUTPUT]: provides tests of the address a click on a port opens or copies
+// [POS]: test sibling of links.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.links_tests
+
+priv fn port(ip: str, outside: u64, inside: u64, proto: str) -> hemopod.docker.Port {
+    hemopod.docker.Port { inside, outside, proto: proto.clone(), ip: ip.clone() }
+}
+
+priv fn with(ports: Vec<hemopod.docker.Port>) -> hemopod.docker.Container {
+    hemopod.docker.Container { id: "a", name: "web", project: "p", image: "i", state: "running", status: "", ports: ports.clone() }
+}
+
+/// The one link of a container with one port.
+priv fn one(ip: str, outside: u64, inside: u64) -> hemopod.links.Link {
+    let all = hemopod.links.links(with([port(ip, outside, inside, "tcp")]))
+    assert all.len() == 1
+    all[0].clone()
+}
+
+test "a web port opens on localhost, and the TLS ports with https" {
+    let l = one("0.0.0.0", 8080, 80)
+    assert l.way == .Open && l.text == "http://localhost:8080" && l.label == "8080:80"
+    assert one("", 9443, 443).text == "https://localhost:9443"
+    assert one("::", 8443, 8443).text == "https://localhost:8443"
+    // The container's port decides, not the one of this PC.
+    assert one("", 443, 80).text == "http://localhost:443"
+    assert l.action() == "Open http://localhost:8080"
+}
+
+test "a port on one address of this PC keeps that address" {
+    assert one("127.0.0.1", 8080, 80).text == "http://127.0.0.1:8080"
+    assert one("192.168.1.20", 8080, 80).text == "http://192.168.1.20:8080"
+    assert one("::1", 8080, 80).text == "http://[::1]:8080"
+    assert one("::1", 5432, 5432).text == "[::1]:5432"
+}
+
+test "an address that is none never reaches a link" {
+    for bad in ["evil.example", "1.2.3", "1.2.3.256", "1.2.3.4/x", "1.2.3.4@evil", "::1]/", "fe80::1%eth0", " ", "a:b", "1..2.3"] {
+        let l = one(bad, 80, 80)
+        assert l.way == .Nothing && l.text == ""
+        assert hemopod.links.link_to(with([port(bad, 80, 80, "tcp")]), 80) is .None
+    }
+}
+
+test "a database port is copied" {
+    for inside in [5432u64, 3306, 6379, 27017, 5672, 1433, 9092, 22] {
+        let l = one("0.0.0.0", 15000, inside)
+        assert l.way == .Copy && l.text == "localhost:15000"
+    }
+    assert one("", 5432, 5432).action() == "Copy localhost:5432"
+    // A web service published on the port of a database is still a web service.
+    assert one("", 5432, 80).way == .Open
+}
+
+test "IPv4 and IPv6 of one port are one entry with the easier address" {
+    let both = hemopod.links.links(with([port("::", 8080, 80, "tcp"), port("0.0.0.0", 8080, 80, "tcp")]))
+    assert both.len() == 1 && both[0].text == "http://localhost:8080"
+    let own = hemopod.links.links(with([port("::1", 8080, 80, "tcp"), port("127.0.0.1", 8080, 80, "tcp")]))
+    assert own.len() == 1 && own[0].text == "http://127.0.0.1:8080"
+}
+
+test "only published TCP ports can be clicked" {
+    let c = with([port("", 0, 80, "tcp"), port("", 70_000, 80, "tcp"), port("0.0.0.0", 53, 53, "udp"), port("0.0.0.0", 8053, 80, "tcp")])
+    let all = hemopod.links.links(c)
+    assert all.len() == 2 && all[0].label == "53:53/udp" && all[0].way == .Nothing
+    assert hemopod.links.link_to(c, 53) is .None && hemopod.links.link_to(c, 0) is .None && hemopod.links.link_to(c, 8054) is .None
+    assert hemopod.links.link_to(c, 8053) is .Some(_)
+}

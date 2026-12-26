@@ -1,0 +1,97 @@
+// [INPUT]: depends on tray/tray.h, in tray/win.c or tray/mac.m; hemopod.menu (Item, Order, Look)
+// [OUTPUT]: provides name_for(places, usual), claim, open, ready, show_menu, say, next, wait, front, close, extern service Bar
+// [POS]: the icon in the notification area of Windows or the menu bar of macOS. It turns menu items into numbers and back. resident.blood uses it on the window thread.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.tray
+
+pub extern service Bar {
+    priv fn c_claim(name: [u8]) -> i32 = "hemopod_tray_claim";
+    priv fn c_open() = "hemopod_tray_open";
+    priv fn c_ready() -> i32 = "hemopod_tray_ready";
+    priv fn c_menu_begin(tip: [u8]) = "hemopod_tray_menu_begin";
+    priv fn c_menu_item(label: [u8], inner: u32, look: u32, order: u32, key: u64) = "hemopod_tray_menu_item";
+    priv fn c_menu_end() = "hemopod_tray_menu_end";
+    priv fn c_say(title: [u8], text: [u8], key: u64) = "hemopod_tray_say";
+    priv fn c_next(mut key: u64) -> u32 = "hemopod_tray_next";
+    priv fn c_wait(ms: u32) = "hemopod_tray_wait";
+    priv fn c_front(shown: u32) = "hemopod_tray_front";
+    priv fn c_close() = "hemopod_tray_close";
+}
+
+/// A menu order as tray.h carries it. 1, 2 and 3 also come from the icon, a notification or the system.
+pub fn code_of(o: hemopod.menu.Order) -> (u32, u64) {
+    match o {
+        .Nothing => (0, 0)
+        .Show => (1, 0)
+        .Box(key) => (2, key)
+        .Quit => (3, 0)
+        .Keep => (4, 0)
+        .Engine(turn) => (if turn == .On { 5u32 } else { 6u32 }, 0)
+        .Do { act, whom } => {
+            let verb: u32 = match act { .Start => 10, .Stop => 11, .Restart => 12 }
+            match whom { .Box(key) => (verb, key), .Project(key) => (verb + 10, key) }
+        }
+    }
+}
+
+/// The order `code_of` made. A number it never makes is no order.
+pub fn order_of(code: u32, key: u64) -> hemopod.menu.Order {
+    if code == 1 { return .Show }
+    if code == 2 { return .Box(key) }
+    if code == 3 { return .Quit }
+    if code == 4 { return .Keep }
+    if code == 5 { return .Engine(.On) }
+    if code == 6 { return .Engine(.Off) }
+    let whom: hemopod.model.Whom = if code >= 20 { .Project(key) } else { .Box(key) }
+    let verb = if code >= 20 { code - 10 } else { code }
+    if verb == 10 { return .Do { act: .Start, whom } }
+    if verb == 11 { return .Do { act: .Stop, whom } }
+    if verb == 12 { return .Do { act: .Restart, whom } }
+    .Nothing
+}
+
+priv fn code_of_look(l: hemopod.menu.Look) -> u32 {
+    match l { .Plain => 0, .Grey => 1, .Checked => 2, .Line => 3, .Main => 4 }
+}
+
+/// What tells one Hemopod from another: each engine may have one.
+pub fn name_for(places: Vec<str>, usual: Vec<str>) -> str {
+    if places == usual { "hemopod" } else { "hemopod-${std.hash.fnv1a(std.text.join(places, "|"))}" }
+}
+
+/// Makes this process the one Hemopod called `name`. False when another one runs, which then shows itself.
+pub fn claim(name: str) -> bool needs { Bar } { Bar.c_claim(std.bytes.of_str(name).view_of()) != 0 }
+
+pub fn open() needs { Bar } { Bar.c_open() }
+
+/// True while the icon is there. Without it nobody could bring back a closed window.
+pub fn ready() -> bool needs { Bar } { Bar.c_ready() != 0 }
+
+pub fn show_menu(tip: str, items: Vec<hemopod.menu.Item>) needs { Bar } {
+    Bar.c_menu_begin(std.bytes.of_str(tip).view_of())
+    for it in items {
+        let (order, key) = code_of(it.order)
+        Bar.c_menu_item(std.bytes.of_str(it.label).view_of(), if it.inner { 1u32 } else { 0u32 }, code_of_look(it.look), order, key)
+    }
+    Bar.c_menu_end()
+}
+
+/// `key` is the container whose page a click opens, or 0 for the window as it is.
+pub fn say(title: str, text: str, key: u64) needs { Bar } {
+    Bar.c_say(std.bytes.of_str(title).view_of(), std.bytes.of_str(text).view_of(), key)
+}
+
+/// The oldest choice of the user, or `.Nothing`.
+pub fn next() -> hemopod.menu.Order needs { Bar } {
+    let key: u64 = 0
+    let code = Bar.c_next(mut key)
+    order_of(code, key)
+}
+
+/// Waits up to `ms` for a choice. Only while there is no window.
+pub fn wait(ms: u32) needs { Bar } { Bar.c_wait(ms) }
+
+/// Brings the window to the front, or says that it is gone.
+pub fn front(shown: bool) needs { Bar } { Bar.c_front(if shown { 1u32 } else { 0u32 }) }
+
+pub fn close() needs { Bar } { Bar.c_close() }
