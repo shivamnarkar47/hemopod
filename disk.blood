@@ -189,7 +189,7 @@ pub struct User {
     @std.Json(rename: "Mounts") mounts: Option<Vec<WireMount>>
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct WireCleared { @std.Json(rename: "SpaceReclaimed") freed: i64 = 0 }
 
 

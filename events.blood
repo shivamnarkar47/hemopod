@@ -150,6 +150,7 @@ pub fn engine_now() -> Option<u64> needs { hemopod.docker.Engine } fails { hemop
 
 /// How far this loop has read, in seconds of the engine's clock. That clock may differ from the one of this
 /// PC, so it is taken from the replies and carried on with the time that passed here.
+@derive(Copy)
 priv struct Place {
     from: Option<u64>
     clock: u64

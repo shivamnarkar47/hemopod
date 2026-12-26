@@ -83,24 +83,26 @@ priv fn hero(version: str) -> str {
 priv const MEMORY: str = r##"<table class="bars"><thead><tr><th scope="col">window</th><th scope="col"><span class="sr">share</span></th><th scope="col">memory</th><th scope="col">processes</th></tr></thead><tbody>
 <tr><th scope="row">Hemopod</th><td class="bar"><span class="fill" style="width:18.1%"></span></td><td>145 MB</td><td>1</td></tr>
 <tr><th scope="row">Docker Desktop</th><td class="bar"><span class="fill other" style="width:100%"></span></td><td>800 MB</td><td>4</td></tr>
-<tr><th scope="row">Hemopod, closed</th><td class="bar"></td><td>0 MB</td><td>0</td></tr>
+<tr><th scope="row">Hemopod, quit</th><td class="bar"></td><td>0 MB</td><td>0</td></tr>
 </tbody></table>
 <p class="foot">rounded figures: working set on one Windows 11 PC with Docker Desktop 4.77 and 34 containers running. the engine needs the same memory either way and is not counted. yours will differ.</p>"##
 
 /// What the app does, each a name and a sentence.
-priv const FEATURES: [(str, str); 6] = [
+priv const FEATURES: [(str, str); 8] = [
     ("Compose projects", "containers stand together by project, each with its CPU and memory use."),
     ("your computer", "CPU, memory and free disk space of the whole machine, above the containers."),
-    ("live log", "follows the log of a container and keeps error output apart by colour."),
+    ("live log", "follows the log of a container and keeps error output apart by colour. one click copies up to 500 lines."),
     ("graphs", "CPU and memory of one container over time, with its image and ports."),
-    ("start, stop, restart", "one container, or a whole project at once. stop and restart ask first."),
-    ("nothing to lose", "Hemopod cannot delete containers, images or volumes."),
+    ("start, stop, restart", "one container, or a whole project in the start order of Compose. stop and restart ask first."),
+    ("ports and search", "click a port to open it in the browser. find a container by name, project or image."),
+    ("clean up", "clears the build cache and unused images after a question. volumes and containers are never deleted."),
+    ("crash alerts (Windows)", "with its window closed, an icon stays and tells you when a container crashes."),
 ]
 
 priv const ENGINE: str = r##"<ol class="steps">
 <li><b>sign in</b><span>on Windows, Hemopod can start the engine silently. this is an option in the setup.</span></li>
 <li><b>open Hemopod</b><span>your containers are there. if the engine is off, start it from the window.</span></li>
-<li><b>close Hemopod</b><span>no process stays behind, and the engine keeps running.</span></li>
+<li><b>close Hemopod</b><span>on Windows its icon keeps watching for crashes until you choose Quit in its menu; on macOS nothing stays behind. the engine keeps running.</span></li>
 </ol>
 <p class="foot">on Windows, Hemopod uses a switch of Docker Desktop that Docker does not document. an update of Docker Desktop can change it. on macOS, Docker Desktop's own settings decide whether its window opens.</p>"##
 
@@ -111,8 +113,8 @@ priv const COMPARE: [(str, bool, bool); 9] = [
     ("start the engine at sign-in (Windows)", true, true),
     ("engine runs on after you quit", false, true),
     ("CPU, memory and disk of the computer", false, true),
-    ("delete containers", true, false),
-    ("images, volumes and builds", true, false),
+    ("clear unused images and build cache", true, true),
+    ("delete containers and volumes", true, false),
     ("terminal and files in a container", true, false),
     ("Kubernetes, extensions, settings", true, false),
 ]
