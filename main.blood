@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.docker (places, Engine.Live); hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; ui.app.Runner; std.tasks.PoolTasks
+// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.round (round_loop, crew_loop); hemopod.docker (places, Engine.Live); hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; ui.app.Runner; std.tasks.PoolTasks
 // [OUTPUT]: provides main: the window, or with `--start-engine` only a silent engine start for the login
 // [POS]: entry of hemopod. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -19,6 +19,7 @@ fn window(
     deeds: std.sync.Channel<hemopod.work.Deed>,
     targets: std.sync.Channel<Vec<str>>,
     turns: std.sync.Channel<hemopod.desktop.Turn>,
+    calls: std.sync.Channel<hemopod.round.Call>,
     local: bool,
 ) -> u8 needs { ui.WindowHost, std.sys.Clock, hemopod.badge.Desk } {
     // Someone who turned animations off in Windows goes straight to the page.
@@ -49,7 +50,7 @@ fn window(
         r.set_idle_wait_ms(if changed { SPLASH_MS } else { LOOK_MS })
         while move news.try_recv() is .Ok(found) { if hemopod.model.apply(mut s, move found) { changed = true } }
         if changed { r.invalidate(ui.app.MAIN) }
-        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, move job) }
+        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, move job) }
     }
     0
 }
@@ -79,6 +80,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         let deeds = std.sync.Channel.unbounded<hemopod.work.Deed>()
         let targets = std.sync.Channel.unbounded<Vec<str>>()
         let turns = std.sync.Channel.unbounded<hemopod.desktop.Turn>()
+        let calls = std.sync.Channel.unbounded<hemopod.round.Call>()
+        let steps = std.sync.Channel.unbounded<hemopod.round.Step>()
         let code = scope {
             let polls = fork { hemopod.work.poll_loop(news, poke) }
             let logs = fork { hemopod.work.log_loop(news, watch) }
@@ -89,13 +92,20 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let meters = fork { hemopod.work.meter_loop(news, targets) }
             let pcs = fork { hemopod.work.pc_loop(news, drive) }
             let turner = fork { hemopod.work.turn_loop(news, turns, root) }
-            let code = window(news, poke, watch, deeds, targets, turns, local)
+            // Projects have a crew of their own, so that a big one does not hold up a click on a single container.
+            let rounds = fork { hemopod.round.round_loop(news, calls, steps) }
+            let crew1 = fork { hemopod.round.crew_loop(news, calls, steps) }
+            let crew2 = fork { hemopod.round.crew_loop(news, calls, steps) }
+            let crew3 = fork { hemopod.round.crew_loop(news, calls, steps) }
+            let code = window(news, poke, watch, deeds, targets, turns, calls, local)
             // Closed channels end the loops, and cancelling ends a request they still wait for.
             poke.close()
             watch.close()
             deeds.close()
             targets.close()
             turns.close()
+            calls.close()
+            steps.close()
             news.close()
             std.tasks.scope_token().cancel()
             std.tasks.Task.join_ok(move polls)
@@ -106,6 +116,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             std.tasks.Task.join_ok(move meters)
             std.tasks.Task.join_ok(move pcs)
             std.tasks.Task.join_ok(move turner)
+            std.tasks.Task.join_ok(move rounds)
+            std.tasks.Task.join_ok(move crew1)
+            std.tasks.Task.join_ok(move crew2)
+            std.tasks.Task.join_ok(move crew3)
             code
         }
         std.sync.Channel.release(move news)
@@ -114,6 +128,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         std.sync.Channel.release(move deeds)
         std.sync.Channel.release(move targets)
         std.sync.Channel.release(move turns)
+        std.sync.Channel.release(move calls)
+        std.sync.Channel.release(move steps)
         code
     }
 }

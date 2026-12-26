@@ -1,0 +1,139 @@
+// [INPUT]: depends on hemopod.order (Round and its steps); hemopod.docker (Engine, look, act); hemopod.model.News; std.sync.Channel; std.sys.Clock
+// [OUTPUT]: provides Call, Step, round_loop, crew_loop
+// [POS]: background side of "Start all" and "Stop all". One loop keeps every project on its way and does the waiting, three crew loops do the actions. work.blood runs the actions on single containers.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.round
+
+/// Time between two looks at the containers others wait for.
+priv const LOOK_NS: u64 = 500_000_000
+priv const IDLE_NS: u64 = 3_600_000_000_000
+
+/// What the round loop hears.
+pub enum Call {
+    Begin(hemopod.order.Round)
+    /// A crew loop is done with a step. `offline` means that no engine was there.
+    Done { id: str, worked: bool, offline: bool }
+    /// The user stops container `id` by itself, or restarts it and it comes `back`.
+    Halt { id: str, back: bool }
+}
+
+/// One action of a round.
+pub struct Step {
+    pub id: str
+    pub name: str
+    pub act: hemopod.docker.Act
+}
+
+/// A round on its way, and when it began.
+priv struct Live {
+    round: hemopod.order.Round
+    began: u64
+}
+
+// ----------------------------------------------------------------------------
+// Crew
+// ----------------------------------------------------------------------------
+
+/// Looks before each stop: the container may be down or gone since the user said yes.
+priv fn take(step: Step) needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    if step.act == .Stop {
+        match hemopod.docker.look(step.id)? {
+            .Ended(_) | .Fresh | .Gone => return
+            _ => {}
+        }
+    }
+    hemopod.docker.act(step.id, step.act)?
+}
+
+/// Runs the steps of all rounds, one after the other. Several of these loops share the queue.
+pub fn crew_loop(news: std.sync.Channel<hemopod.model.News>, calls: std.sync.Channel<Call>, steps: std.sync.Channel<Step>) needs { hemopod.docker.Engine } {
+    loop {
+        let step = try { steps.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let offline = false
+        let why = try { take(step)?; "" } catch {
+            hemopod.docker.Error.Cancelled => return
+            e => { offline = e is .Offline; e.words() }
+        }
+        // Without an engine the round gives up as a whole, and says so once.
+        if !offline && news.send(.Acted { id: step.id.clone(), name: step.name.clone(), act: step.act, why: why.clone() }).is_err() { return }
+        let _ = calls.try_send(.Done { id: step.id.clone(), worked: why.is_empty(), offline })
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Rounds
+// ----------------------------------------------------------------------------
+
+/// Seconds since the round began.
+priv fn age(l: Live, now: u64) -> u64 { (now - l.began) / 1_000_000_000 }
+
+/// Takes in one call. Returns what the window has to know.
+priv fn hear(mut lives: Vec<Live>, move call: Call, now: u64) -> Vec<hemopod.order.Word> {
+    let words: Vec<hemopod.order.Word> = []
+    match move call {
+        .Begin(round) => {
+            // A stop of the project ends its start.
+            for l in mut lives { if l.round.project == round.project { for w in hemopod.order.give_up(mut l.round, "") { words.push(w.clone()) } } }
+            lives.push(Live { round, began: now })
+        }
+        .Done { id, worked, offline } => {
+            for l in mut lives {
+                if !hemopod.order.works_on(l.round, id) { continue }
+                let at = age(l, now)
+                hemopod.order.done(mut l.round, id, worked, at)
+                if offline {
+                    words.push(.Free(id.clone()))
+                    for w in hemopod.order.give_up(mut l.round, OFFLINE) { words.push(w.clone()) }
+                }
+            }
+        }
+        .Halt { id, back } => {
+            for l in mut lives { let at = age(l, now); hemopod.order.halted(mut l.round, id, back, at) }
+        }
+    }
+    words
+}
+
+priv const OFFLINE: str = "the Docker engine is not running"
+
+/// Reads the containers that decide the next step of `l`. False when the engine is gone.
+priv fn read(mut l: Live) -> bool needs { hemopod.docker.Engine } fails { std.tasks.Cancelled } {
+    let found: Vec<hemopod.order.Reading> = []
+    for id in hemopod.order.wanted(l.round) {
+        let life = try { hemopod.docker.look(id)? } catch {
+            hemopod.docker.Error.Cancelled => fail std.tasks.Cancelled {}
+            hemopod.docker.Error.Offline => return false
+            // The engine is slow or unwell. The next look tries again, and the round has its own limits.
+            hemopod.docker.Error.Slow(_) | hemopod.docker.Error.Status { .. } | hemopod.docker.Error.Reply(_) | hemopod.docker.Error.Io(_) | hemopod.docker.Error.Large(_) => continue
+        }
+        found.push(hemopod.order.Reading { id: id.clone(), life })
+    }
+    hemopod.order.learn(mut l.round, found)
+    true
+}
+
+/// Keeps every project on its way: gives out the steps whose turn has come, and waits for the rest.
+pub fn round_loop(news: std.sync.Channel<hemopod.model.News>, calls: std.sync.Channel<Call>, steps: std.sync.Channel<Step>) needs { hemopod.docker.Engine, std.sys.Clock } {
+    let lives: Vec<Live> = []
+    loop {
+        let words: Vec<hemopod.order.Word> = []
+        match move calls.recv_timeout(if lives.len() == 0 { IDLE_NS } else { LOOK_NS }) {
+            .Ok(call) => { words = hear(mut lives, move call, std.sys.Clock.now()) }
+            .Err(why) => { if why is .Closed { return } }
+        }
+        while move calls.try_recv() is .Ok(call) { for w in hear(mut lives, move call, std.sys.Clock.now()) { words.push(w.clone()) } }
+        for l in mut lives {
+            let there = try { read(mut l)? } catch { std.tasks.Cancelled {} => return }
+            if !there {
+                for w in hemopod.order.give_up(mut l.round, OFFLINE) { words.push(w.clone()) }
+                continue
+            }
+            let at = age(l, std.sys.Clock.now())
+            let next = hemopod.order.step(mut l.round, at)
+            for w in next.words { words.push(w.clone()) }
+            for g in next.go { let _ = steps.try_send(Step { id: g.0.clone(), name: g.1.clone(), act: l.round.act }) }
+        }
+        lives.retain { l => !hemopod.order.over(l.round) }
+        if words.len() > 0 && news.send(.Ordered(move words)).is_err() { return }
+    }
+}

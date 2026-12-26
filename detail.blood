@@ -80,10 +80,8 @@ priv fn head(s: hemopod.model.State, c: hemopod.docker.Container, i: u64, with_b
         if with_back { hemopod.parts.button(mut v, "back", "‹  All containers", .Plain, true, .Close) }
         v.col("who", ui.Box { gap: 3.0 }) { mut v =>
             v.text("name", hemopod.words.short_name(c.name, c.project), k.title)
-            let word = match hemopod.model.busy_with(s, c.id) {
-                .Some(act) => act.doing()
-                .None => c.status.clone()
-            }
+            let doing = hemopod.model.doing(s, c.id)
+            let word = if doing.is_empty() { c.status.clone() } else { doing }
             v.text("status", if s.trouble.is_empty() { word } else { "${s.trouble}. What you see may be out of date." }, if s.trouble.is_empty() { k.muted } else { k.warn })
         }
         let whom = hemopod.model.Whom.Box(hemopod.model.key_of(c.id))

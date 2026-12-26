@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks
+// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks
 // [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine
 // [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -23,13 +23,18 @@ pub struct Deed {
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, move job: hemopod.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, move job: hemopod.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
         .Watch(id) => { let _ = watch.try_send(move id) }
-        .Act { id, name, act } => { let _ = deeds.try_send(Deed { id, name, act }) }
+        .Act { id, name, act } => {
+            // A project on its way up has to know that one of its containers goes down.
+            if act != .Start { let _ = calls.try_send(.Halt { id: id.clone(), back: act == .Restart }) }
+            let _ = deeds.try_send(Deed { id, name, act })
+        }
         .Engine(turn) => { let _ = turns.try_send(turn) }
         .Measure(ids) => { let _ = targets.try_send(move ids) }
+        .Order(round) => { let _ = calls.try_send(.Begin(move round)) }
     }
 }
 
