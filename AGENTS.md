@@ -12,10 +12,11 @@ data flow:
 directory:
   icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
   mac/: Hemopod.app and its disk image for macOS (Info.plist, icon.swift, bundle.sh), the install of Blood on a runner, and the launch check (smoke.sh, window.swift)
-  .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release
+  .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release; windows.yml does the same for Windows with setup.exe, then publishes the website
+  win/: the install of Blood on a Windows runner (install-blood.ps1), and the check that the setup installs, opens and removes Hemopod (smoke.ps1; only on a runner)
   fake/: stand-in Docker engine and the end-to-end checks that use it
   docs/: screenshots of README.md and of the website, taken against the fake engine
-  site/: the website, a package of its own; main.blood writes index.html from page.blood (words and structure) and html.blood (escaping, coloured code), html_tests.blood tests them, serve.mjs shows the result on this PC
+  site/: the website, a package of its own; main.blood writes index.html from page.blood (words and structure) and html.blood (escaping, coloured code), html_tests.blood tests them, serve.mjs shows the result on this PC, publish.sh puts it on the branch gh-pages
   site/whale/: the moving whale at the top of the website, a package that builds to WebAssembly; dev.ps1 copies splash_shape.blood into it
   site/public/: files that go out as they are; site.css, site.js, favicon.svg, fonts/ with their licenses
 
@@ -67,6 +68,8 @@ commands:
   .\dev.ps1 setup    builds hemopod.exe and dist\setup.exe
   .\dev.ps1 site [serve]    tests and builds the website into dist\site; serve shows it at http://localhost:8080
   node fake/engine.mjs NAME [MODE]: a fake engine to open the window against
+  release: set the version in package.blood, push a tag of the same name; GitHub Actions builds both downloads and publishes the website
+  website only: run the workflow Windows by hand on main
   blood guide | blood guide std | blood guide list: language, stdlib and topic reference
 
 protocol: Update this header on change, then check AGENTS.md
