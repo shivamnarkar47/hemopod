@@ -1,6 +1,6 @@
 // [INPUT]: depends on user32 (FindWindowExW, GetWindowThreadProcessId, LoadImageW, GetSystemMetrics, SendMessageW, SystemParametersInfoW); dwmapi (DwmSetWindowAttribute); kernel32 (GetModuleHandleW, GetCurrentThreadId); icon resource 1, put into the program by icon/embed.ps1
 // [OUTPUT]: provides put_on(caption) -> true when the window has the icon; calm() -> true when Windows shows no animations; extern service Desk
-// [POS]: what ui leaves to Windows: the icon and the colour of the title bar, and the user's animation setting. main.blood calls it.
+// [POS]: what ui leaves to Windows, and nothing on macOS, where Hemopod.app has the icon: the icon and the colour of the title bar, and the user's animation setting. main.blood calls it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.badge
 
@@ -36,6 +36,7 @@ pub shareable extern service Desk {
 
 /// The window this thread made, or 0.
 priv fn own_window() -> u64 needs { Desk } {
+    if !(std.os.target() is .Windows) { return 0 }
     let class = std.sys.utf8_to_utf16_nul(CLASS)
     let at: u64 = 0
     loop {
@@ -46,6 +47,7 @@ priv fn own_window() -> u64 needs { Desk } {
 }
 
 priv fn set(window: u64, which: (u64, i32)) -> bool needs { Desk } {
+    if !(std.os.target() is .Windows) { return false }
     let (word, index) = which
     let side = Desk.size(index)
     let icon = Desk.load(Desk.module(0), ICON_ID, IMAGE_ICON, side, side, SHARED)
@@ -56,6 +58,7 @@ priv fn set(window: u64, which: (u64, i32)) -> bool needs { Desk } {
 
 /// `caption` is 0xRRGGBB.
 pub fn put_on(caption: u32) -> bool needs { Desk } {
+    if !(std.os.target() is .Windows) { return false }
     let window = own_window()
     if window == 0 { return false }
     // Windows wants the bytes the other way round.
@@ -66,6 +69,7 @@ pub fn put_on(caption: u32) -> bool needs { Desk } {
 }
 
 pub fn calm() -> bool needs { Desk } {
+    if !(std.os.target() is .Windows) { return false }
     let shown: Option<Flag> = .None
     Desk.setting(GET_ANIMATION, 0, mut shown, 0) != 0 && (match shown { .Some(f) => f.on == 0, .None => false })
 }

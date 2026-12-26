@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.docker.Engine.Pipe; hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; ui.app.Runner; std.tasks.PoolTasks
-// [OUTPUT]: provides main: the window, or with `--start-engine` only a silent engine start for the Windows login
+// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.docker (places, Engine.Live); hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; ui.app.Runner; std.tasks.PoolTasks
+// [OUTPUT]: provides main: the window, or with `--start-engine` only a silent engine start for the login
 // [POS]: entry of hemopod. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod
@@ -55,14 +55,18 @@ fn window(
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
-    let pipe = try { hemopod.docker.pipe_of(std.sys.Env.var("DOCKER_HOST"))? } catch {
+    let mac = std.os.target() is .MacOs
+    let home = std.sys.Env.var("HOME") ?? ""
+    let host = std.sys.Env.var("DOCKER_HOST")
+    let places = try { hemopod.docker.places(host, home)? } catch {
         e => { std.sys.Stdio.eprintln("hemopod: ${e.words()}"); return 1 }
     }
-    let drive = "${std.sys.Env.var("SystemDrive") ?? "C:"}\\"
+    let usual = hemopod.docker.usual_places(std.os.target(), home)
     // Another engine is not Docker Desktop's to start.
-    let local = pipe == hemopod.docker.PIPE
-    let root = "${std.sys.Env.var("ProgramFiles") ?? r"C:\Program Files"}\\Docker\\Docker"
-    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, hemopod.host.Kernel, hemopod.desktop.Shell, hemopod.badge.Desk, hemopod.docker.Engine.Pipe(move pipe) } {
+    let local = places.all { p => usual.contains(p) }
+    let drive = if mac { "/" } else { "${std.sys.Env.var("SystemDrive") ?? "C:"}\\" }
+    let root = if mac { home.clone() } else { "${std.sys.Env.var("ProgramFiles") ?? r"C:\Program Files"}\\Docker\\Docker" }
+    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, std.os.Libc, hemopod.host.Kernel, hemopod.desktop.Shell, hemopod.badge.Desk, std.sys.Process = std.sys.SystemProcess, std.sys.Fs = std.sys.SystemFs, hemopod.docker.Engine.Live(move places) } {
         if std.os.args().contains("--start-engine") {
             let why = hemopod.work.start_engine(root)
             if why.is_empty() { return 0 }

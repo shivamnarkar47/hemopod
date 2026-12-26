@@ -76,11 +76,25 @@ test "the engine's own message reaches the user" {
     assert hemopod.docker.Error.Status { code: 502, body: "<html>" }.words().contains("502")
 }
 
-test "DOCKER_HOST selects a named pipe and nothing else" {
-    assert hemopod.docker.pipe_of(.None)? == hemopod.docker.PIPE
-    assert hemopod.docker.pipe_of(.Some("npipe:////./pipe/other"))? == r"\\.\pipe\other"
-    let refused = try { hemopod.docker.pipe_of(.Some("tcp://1.2.3.4:2375"))? } catch { e => e.words() }
+test "DOCKER_HOST selects a named pipe on Windows and nothing else" {
+    let usual = hemopod.docker.places_on(.Windows, .None, "")?
+    assert usual.len() == 1 && usual[0] == r"\\.\pipe\docker_engine"
+    assert hemopod.docker.places_on(.Windows, .Some("npipe:////./pipe/other"), "")?[0] == r"\\.\pipe\other"
+    let refused = try { hemopod.docker.places_on(.Windows, .Some("tcp://1.2.3.4:2375"), "")?[0].clone() } catch { e => e.words() }
     assert refused.contains("reads only npipe")
+}
+
+test "DOCKER_HOST selects a socket on macOS, and the user's own socket comes before the system's" {
+    let usual = hemopod.docker.places_on(.MacOs, .None, "/Users/ada")?
+    assert usual.len() == 2 && usual[0] == "/Users/ada/.docker/run/docker.sock" && usual[1] == "/var/run/docker.sock"
+    let homeless = hemopod.docker.places_on(.MacOs, .Some(""), "")?
+    assert homeless.len() == 1 && homeless[0] == "/var/run/docker.sock"
+    let named = hemopod.docker.places_on(.MacOs, .Some("unix:///tmp/other.sock"), "/Users/ada")?
+    assert named.len() == 1 && named[0] == "/tmp/other.sock"
+    for bad in ["tcp://1.2.3.4:2375", "unix://", "unix://relative.sock", "npipe:////./pipe/x"] {
+        let refused = try { hemopod.docker.places_on(.MacOs, .Some(bad.clone()), "")?[0].clone() } catch { e => e.words() }
+        assert refused.contains("reads only unix")
+    }
 }
 
 test "a measurement leaves out the file cache the kernel can drop" {
