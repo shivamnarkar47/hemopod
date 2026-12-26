@@ -1,12 +1,12 @@
-project: hemopod - native Windows viewer for Docker containers, talking to the engine without Docker Desktop's window
+project: hemopod - native Windows and macOS viewer for Docker containers, talking to the engine without Docker Desktop's window
 stack: Blood 0.0.22 + ui + ui.app (D3D12, DirectWrite) + Docker Engine API over HTTP/1.0 on a named pipe; Node for the fake engine
 
 data flow:
   Windows login: HKCU Run -> hemopod.exe --start-engine -> work.start_engine, no window
   window thread: main.blood -> model.update / model.apply -> view.draw
-  background tasks: work.blood -> docker.blood -> npipe.blood -> \\.\pipe\docker_engine
-  engine on and off: work.turn_loop -> desktop.blood -> Docker Desktop's backend, run without its window
-  this PC: work.pc_loop -> host.blood -> kernel32
+  background tasks: work.blood -> docker.blood -> wire.blood -> npipe.blood -> \\.\pipe\docker_engine, or on macOS usock.blood -> ~/.docker/run/docker.sock, then /var/run/docker.sock
+  engine on and off: work.turn_loop -> desktop.blood -> Docker Desktop's backend, run without its window; on macOS `docker desktop start|stop --detach`
+  this PC: work.pc_loop -> host.blood -> kernel32, or libSystem on macOS
   between them: channels only. Jobs go out (poke, watch, deeds, targets, turns), News comes back.
 
 directory:
@@ -29,14 +29,18 @@ members:
   theme.blood: colours, springs and text styles
   words.blood: percentages, sizes, short container names and ports as text
   work.blood: background loops; list every 2 s, open log every 1 s, measurements every 2 s, three action runners, engine start and stop
-  host.blood: kernel32 readings of this PC; processors, memory, system drive
-  badge.blood: puts the icon and the black title bar on the window, and reads the animation setting of Windows; user32 and dwmapi
-  desktop.blood: launches Docker Desktop's backend with --with-frontend=false, and `docker desktop stop`; answers its docker-users question over \\.\pipe\errorReporter
-  docker.blood: Engine API client; service Engine with a live Pipe layer and a Canned test layer, list, act, tail, meter, error wording
+  host.blood: kernel32 or Mach readings of this computer; processors, memory, system drive
+  badge.blood: puts the icon and the black title bar on the window, and reads the animation setting of Windows; user32 and dwmapi; does nothing on macOS
+  desktop.blood: on Windows launches Docker Desktop's backend with --with-frontend=false, and `docker desktop stop`; answers its docker-users question over \\.\pipe\errorReporter; on macOS finds the docker client and runs its `desktop` command
+  docker.blood: Engine API client; service Engine with a Live layer and a Canned test layer, list, act, tail, meter, error wording
   logs.blood: log frame splitting, escape code removal, wrapping
+  wire.blood: one request over the local transport of the system; limits
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation
+  usock.blood: the same over a unix socket, for macOS
   probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID
   board_tests.blood: column, section height and tile place tests
+  desktop_tests.blood: client places and refusal wording tests
+  host_tests.blood: one real reading of this computer, processor share tests
   docker_tests.blood: reply, ordering, measurement, error and DOCKER_HOST tests on canned replies
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
   model_tests.blood: selection, question, action, project, measurement, log following, engine failure and splash clock tests
@@ -50,7 +54,7 @@ config:
   dev.ps1: runs `blood` with the MSVC and Windows SDK paths from ../activate.ps1; adds the `e2e` and `setup` commands
   dev.sh: the same for macOS, without `setup`; `dmg` makes dist/Hemopod-VERSION-macos-arm64.dmg
   setup.iss: Inno Setup 6 script; per-user install to %LOCALAPPDATA%\Programs\hemopod, Start menu entry, optional engine start at sign-in, uninstaller
-  DOCKER_HOST: environment variable; npipe:////./pipe/NAME selects another engine pipe
+  DOCKER_HOST: environment variable; npipe:////./pipe/NAME selects another engine pipe; on macOS unix:///PATH
 
 commands:
   icon\make.ps1: renders the drawings to hemopod.ico

@@ -1,28 +1,32 @@
-// [INPUT]: depends on hemopod.npipe.exchange; hemopod.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
-// [OUTPUT]: provides service Engine (call), layers Engine.Pipe and Engine.Canned, Container, Port, Act, Error, Meter, pipe_of(), list(), awake(), act(), tail(), meter(), cores_between()
+// [INPUT]: depends on hemopod.wire.exchange; hemopod.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
+// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, Error, Meter, places(), places_on(), usual_places(), list(), awake(), act(), tail(), meter(), cores_between()
 // [POS]: Docker Engine API client of hemopod. work.blood calls it from background tasks. It draws nothing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.docker
 
 // ----------------------------------------------------------------------------
-// Transport service: live pipe, or canned bytes in tests
+// Transport service: live connection, or canned bytes in tests
 // ----------------------------------------------------------------------------
 
-pub const PIPE: str = r"\\.\pipe\docker_engine"
+priv const PIPE: str = r"\\.\pipe\docker_engine"
+/// Docker Desktop always makes the first of these, below the user's home folder. The second is a link
+/// that Docker Desktop makes only when asked to, and that other engines use too.
+priv const HOME_SOCKET: str = ".docker/run/docker.sock"
+priv const SYSTEM_SOCKET: str = "/var/run/docker.sock"
 
-priv const LIST_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 33_554_432, ms: 10_000 }
+priv const LIST_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 33_554_432, ms: 10_000 }
 /// A question about the engine itself. It is answered at once or not at all.
-pub const SHORT_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 1_048_576, ms: 2_000 }
-priv const LOG_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 8_388_608, ms: 10_000 }
-priv const METER_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 1_048_576, ms: 5_000 }
+pub const SHORT_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 1_048_576, ms: 2_000 }
+priv const LOG_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 8_388_608, ms: 10_000 }
+priv const METER_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 1_048_576, ms: 5_000 }
 /// A container may take its whole stop grace period before the engine answers.
-priv const ACT_LIMIT: hemopod.npipe.Limit = hemopod.npipe.Limit { bytes: 1_048_576, ms: 120_000 }
+priv const ACT_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 1_048_576, ms: 120_000 }
 
 @derive(Show)
 pub enum Error {
-    /// Nothing listens on the pipe: the engine is stopped.
+    /// Nothing listens there: the engine is stopped.
     Offline
-    /// The pipe refused or broke the connection.
+    /// The system refused or broke the connection.
     Io(str)
     /// The engine did not answer within this many milliseconds.
     Slow(u64)
@@ -60,7 +64,7 @@ priv struct Fault { message: str }
 
 pub shareable service Engine {
     /// The raw HTTP reply to `method path`. `body` is JSON or "".
-    fn call(method: str, path: str, body: str, limit: hemopod.npipe.Limit) -> std.bytes.Bytes from {} fails { Error };
+    fn call(method: str, path: str, body: str, limit: hemopod.wire.Limit) -> std.bytes.Bytes from {} fails { Error };
 }
 
 /// HTTP/1.0 makes the engine close the connection after an unchunked body, so end of stream ends the reply.
@@ -69,23 +73,39 @@ priv fn request_for(method: str, path: str, body: str) -> str {
     "${method} ${path} HTTP/1.0\r\nHost: docker\r\n${kind}Content-Length: ${body.len()}\r\n\r\n${body}"
 }
 
-pub layer Engine.Pipe(move pipe: str): Engine needs { hemopod.npipe.Kernel, std.sys.Clock, std.tasks.Tasks } {
-    fn call(method: str, path: str, body: str, limit: hemopod.npipe.Limit) -> std.bytes.Bytes fails { Error } {
+priv fn ask(place: str, req: [u8], limit: hemopod.wire.Limit) -> std.bytes.Bytes
+    needs { hemopod.npipe.Kernel, std.os.Libc, std.sys.Clock, std.tasks.Tasks }
+    fails { Error }
+{
+    try {
+        hemopod.wire.exchange(place, req, limit)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .Offline
+        std.sys.IoError { kind, .. } => fail .Io("${kind}")
+        hemopod.wire.TooLarge { max } => fail .Large(max)
+        hemopod.wire.TimedOut { ms } => fail .Slow(ms)
+        std.tasks.Cancelled {} => fail .Cancelled
+    }
+}
+
+/// Talks to the first of `places` where someone listens. It looks again on every call: an engine may
+/// start, or change its place, while hemopod runs.
+pub layer Engine.Live(move places: Vec<str>): Engine needs { hemopod.npipe.Kernel, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    fn call(method: str, path: str, body: str, limit: hemopod.wire.Limit) -> std.bytes.Bytes fails { Error } {
         let req = std.bytes.of_str(request_for(method, path, body))
-        try {
-            hemopod.npipe.exchange(pipe, req, limit)?
-        } catch {
-            std.sys.IoError { kind: .NotFound, .. } => fail .Offline
-            std.sys.IoError { kind, .. } => fail .Io("${kind}")
-            hemopod.npipe.TooLarge { max } => fail .Large(max)
-            hemopod.npipe.TimedOut { ms } => fail .Slow(ms)
-            std.tasks.Cancelled {} => fail .Cancelled
+        for place in places {
+            let got: Result<std.bytes.Bytes, Error> = try ask(place, req, limit)
+            match move got {
+                .Ok(reply) => { return reply }
+                .Err(e) => { if !(e is .Offline) { fail e } }
+            }
         }
+        fail .Offline
     }
 }
 
 pub layer Engine.Canned(move reply: str): Engine {
-    fn call(method: str, path: str, body: str, limit: hemopod.npipe.Limit) -> std.bytes.Bytes fails { Error } {
+    fn call(method: str, path: str, body: str, limit: hemopod.wire.Limit) -> std.bytes.Bytes fails { Error } {
         let _ = (method.len(), path.len(), body.len(), limit)
         let b = std.bytes.Bytes.new()
         b.push_str(reply)
@@ -93,14 +113,26 @@ pub layer Engine.Canned(move reply: str): Engine {
     }
 }
 
-/// The pipe path in a `DOCKER_HOST` value, or the default pipe when it is not set.
-pub fn pipe_of(host: Option<str>) -> str fails { Error } {
-    let text = host.clone() ?? ""
-    if text.is_empty() { return PIPE.clone() }
-    if !text.starts_with("npipe:////./pipe/") { fail .Reply("DOCKER_HOST is ${text}, and hemopod reads only npipe:////./pipe/NAME") }
-    let path = text[8..text.len()].clone()
-    path.replace("/", "\\").clone()
+/// Where Docker listens on system `os` unless told otherwise.
+pub fn usual_places(os: std.os.Os, home: str) -> Vec<str> {
+    if os is .Windows { return [PIPE.clone()] }
+    if home.is_empty() { [SYSTEM_SOCKET.clone()] } else { ["${home}/${HOME_SOCKET}", SYSTEM_SOCKET.clone()] }
 }
+
+/// Where the engine may listen on system `os`: what `DOCKER_HOST` names, or the usual places when it is not set.
+pub fn places_on(os: std.os.Os, host: Option<str>, home: str) -> Vec<str> from {} fails { Error } {
+    let text = host.clone() ?? ""
+    if text.is_empty() { return usual_places(os, home) }
+    if os is .Windows {
+        if !text.starts_with("npipe:////./pipe/") { fail .Reply("DOCKER_HOST is ${text}, and hemopod reads only npipe:////./pipe/NAME") }
+        return [text[8..text.len()].clone().replace("/", "\\").clone()]
+    }
+    if !text.starts_with("unix:///") { fail .Reply("DOCKER_HOST is ${text}, and hemopod reads only unix:///PATH") }
+    [text[7..text.len()].clone()]
+}
+
+/// `places_on` this system.
+pub fn places(host: Option<str>, home: str) -> Vec<str> from {} fails { Error } { places_on(std.os.target(), host, home)? }
 
 // ----------------------------------------------------------------------------
 // HTTP reply

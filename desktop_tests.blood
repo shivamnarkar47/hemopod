@@ -1,0 +1,19 @@
+// [INPUT]: depends on hemopod.desktop
+// [OUTPUT]: provides tests of where the docker client is looked for on macOS, and of what its failures read like
+// [POS]: test sibling of desktop.blood. No test starts a program.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.desktop_tests
+
+test "the client inside Docker Desktop comes first, and all places are full paths" {
+    let all = hemopod.desktop.clients("/Users/ada")
+    assert all[0] == "/Applications/Docker.app/Contents/Resources/bin/docker"
+    assert all.contains("/Users/ada/.docker/bin/docker") && all.contains("/usr/local/bin/docker") && all.contains("/opt/homebrew/bin/docker")
+    for c in hemopod.desktop.clients("") { assert c.starts_with("/") && !c.starts_with("/.docker") }
+}
+
+test "a client without Docker Desktop is told apart from one that failed" {
+    let foreign = hemopod.desktop.refusal(.On, "docker: unknown command: docker desktop\n\nRun 'docker --help' for more information\n")
+    assert foreign.contains("Install or update Docker Desktop")
+    assert hemopod.desktop.refusal(.Off, "Docker Desktop is unable to stop\nmore\n") == "Docker Desktop is unable to stop"
+    assert hemopod.desktop.refusal(.Off, " \n") == "`docker desktop stop` failed and gave no reason"
+}
