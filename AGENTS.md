@@ -5,9 +5,10 @@ data flow:
   Windows login: HKCU Run -> hemopod.exe --start-engine -> work.start_engine, no window
   window thread: main.blood -> model.update / model.apply -> view.draw
   background tasks: work.blood -> docker.blood -> wire.blood -> npipe.blood -> \\.\pipe\docker_engine, or on macOS usock.blood -> ~/.docker/run/docker.sock, then /var/run/docker.sock
+  start and stop of a project: model.update -> order.plan -> round.round_loop, which steps the plan, waits for health and jobs, and feeds round.crew_loop
   engine on and off: work.turn_loop -> desktop.blood -> Docker Desktop's backend, run without its window; on macOS `docker desktop start|stop --detach`
   this PC: work.pc_loop -> host.blood -> kernel32, or libSystem on macOS
-  between them: channels only. Jobs go out (poke, watch, deeds, targets, turns), News comes back.
+  between them: channels only. Jobs go out (poke, watch, deeds, targets, turns, calls), News comes back.
 
 directory:
   icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
@@ -34,6 +35,8 @@ members:
   words.blood: percentages, sizes, short container names and ports as text
   work.blood: background loops; list every 2 s, open log every 1 s, measurements every 2 s, three action runners, engine start and stop
   host.blood: kernel32 or Mach readings of this computer; processors, memory, system drive
+  order.blood: start and stop order of a project from the Compose labels; jobs, health, time limits, cycles, who waits for whom; pure, no I/O
+  round.blood: background side of order.blood; one loop for all projects on their way, three crew loops for their actions
   badge.blood: puts the icon and the black title bar on the window, and reads the animation setting of Windows; user32 and dwmapi; does nothing on macOS
   desktop.blood: on Windows launches Docker Desktop's backend with --with-frontend=false, and `docker desktop stop`; answers its docker-users question over \\.\pipe\errorReporter; on macOS finds the docker client and runs its `desktop` command
   docker.blood: Engine API client; service Engine with a Live layer and a Canned test layer, list, act, tail, meter, error wording
@@ -41,13 +44,14 @@ members:
   wire.blood: one request over the local transport of the system; limits
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation
   usock.blood: the same over a unix socket, for macOS
-  probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID
+  probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID, all start|stop PROJECT
   board_tests.blood: column, section height and tile place tests
   desktop_tests.blood: client places and refusal wording tests
   host_tests.blood: one real reading of this computer, processor share tests
   docker_tests.blood: reply, ordering, measurement, error and DOCKER_HOST tests on canned replies
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
   model_tests.blood: selection, question, action, group action, project, measurement, log following, engine failure and splash clock tests
+  order_tests.blood: labels, order, job, health, limit, cycle and stop tests; random projects against a simulated engine
   words_tests.blood: figure and name wording tests
   README.md: what hemopod is, how to install and build it, for people
   LICENSE: MIT

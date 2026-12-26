@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.docker (list, tail, meter, act, places, Engine.Live); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks
-// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`
+// [INPUT]: depends on hemopod.model; hemopod.work and hemopod.round (the loops); hemopod.docker (list, tail, meter, act, places, Engine.Live); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks
+// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`, `probe all start|stop PROJECT [start|stop|restart|quit ID MS]`
 // [POS]: console face of the engine client, beside the window in main.blood. fake/e2e.mjs drives it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.probe
@@ -8,13 +8,18 @@ priv fn act_named(word: str) -> Option<hemopod.docker.Act> {
     if word == "start" { .Some(.Start) } else if word == "stop" { .Some(.Stop) } else if word == "restart" { .Some(.Restart) } else { .None }
 }
 
-priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine, std.tasks.Tasks, std.sys.Clock } fails { hemopod.docker.Error } {
     let out = ""
     if args.len() == 0 {
         for c in hemopod.docker.list()? { out.push("${c.project}\t${c.name}\t${c.state}\n") }
         return out
     }
     if args.len() == 1 && args[0] == "question" { return "${hemopod.desktop.complaint()?}\n" }
+    if (args.len() == 3 || args.len() == 6) && args[0] == "all" {
+        let .Some(a) = act_named(args[1]) else { fail .Reply("unknown command ${args[1]}") }
+        if args.len() == 3 { return all(a, args[2], "", "", 0)? }
+        return all(a, args[2], args[3], args[4], std.num.parse_u64(args[5]) ?? 0)?
+    }
     if args.len() != 2 { fail .Reply("usage: probe [logs|stats|start|stop|restart ID]") }
     if args[0] == "logs" {
         for l in hemopod.docker.tail(args[1])? { out.push("${if l.err { "err" } else { "out" }}\t${l.text}\n") }
@@ -27,6 +32,75 @@ priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine } fails { he
     let .Some(a) = act_named(args[0]) else { fail .Reply("unknown command ${args[0]}") }
     hemopod.docker.act(args[1], a)?
     "done\n"
+}
+
+/// Starts or stops `project` through the same state and loops as the window, and tells what the window would show.
+/// `then` is one more action, on container `id`, after `ms`. "quit" closes everything instead.
+priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) -> str needs { hemopod.docker.Engine, std.tasks.Tasks, std.sys.Clock } fails { hemopod.docker.Error } {
+    let out = ""
+    let s = hemopod.model.State {}
+    let _ = hemopod.model.apply(mut s, .Listed(hemopod.docker.list()?))
+    s.jobs.clear()
+    let news = std.sync.Channel.new<hemopod.model.News>(64)
+    let poke = std.sync.Channel.new<u8>(1)
+    let watch = std.sync.Channel.unbounded<str>()
+    let deeds = std.sync.Channel.unbounded<hemopod.work.Deed>()
+    let targets = std.sync.Channel.unbounded<Vec<str>>()
+    let turns = std.sync.Channel.unbounded<hemopod.desktop.Turn>()
+    let calls = std.sync.Channel.unbounded<hemopod.round.Call>()
+    let steps = std.sync.Channel.unbounded<hemopod.round.Step>()
+    scope {
+        let polls = fork { hemopod.work.poll_loop(news, poke) }
+        let acts = fork { hemopod.work.act_loop(news, deeds) }
+        let rounds = fork { hemopod.round.round_loop(news, calls, steps) }
+        let crew1 = fork { hemopod.round.crew_loop(news, calls, steps) }
+        let crew2 = fork { hemopod.round.crew_loop(news, calls, steps) }
+        let crew3 = fork { hemopod.round.crew_loop(news, calls, steps) }
+        hemopod.model.update(mut s, .Do { act, whom: .Project(hemopod.model.key_of(project)) })
+        hemopod.model.update(mut s, .Confirm)
+        let start = std.sys.Clock.now()
+        let left = !then.is_empty()
+        let shown: u64 = 0
+        while left || s.busy.len() > 0 {
+            for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, move job) }
+            if left && (std.sys.Clock.now() - start) / 1_000_000 >= ms {
+                left = false
+                if then == "quit" { break }
+                if act_named(then) is .Some(a) { hemopod.model.update(mut s, .Do { act: a, whom: .Box(hemopod.model.key_of(id)) }) }
+                hemopod.model.update(mut s, .Confirm)
+                continue
+            }
+            let got = news.recv_timeout(20_000_000)
+            let .Ok(found) = move got else { continue }
+            if found is .Ordered(words) {
+                for w in words { if w is .Waits { id: late, what } { for c in s.rows { if c.id == late && !what.is_empty() { out.push("${c.name} ${what}\n") } } } }
+            }
+            let _ = hemopod.model.apply(mut s, move found)
+            for n in shown..s.notices.len() { out.push("notice ${s.notices[n]}\n") }
+            shown = s.notices.len()
+        }
+        poke.close()
+        deeds.close()
+        calls.close()
+        steps.close()
+        news.close()
+        std.tasks.scope_token().cancel()
+        std.tasks.Task.join_ok(move polls)
+        std.tasks.Task.join_ok(move acts)
+        std.tasks.Task.join_ok(move rounds)
+        std.tasks.Task.join_ok(move crew1)
+        std.tasks.Task.join_ok(move crew2)
+        std.tasks.Task.join_ok(move crew3)
+    }
+    std.sync.Channel.release(move news)
+    std.sync.Channel.release(move poke)
+    std.sync.Channel.release(move watch)
+    std.sync.Channel.release(move deeds)
+    std.sync.Channel.release(move targets)
+    std.sync.Channel.release(move turns)
+    std.sync.Channel.release(move calls)
+    std.sync.Channel.release(move steps)
+    out
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {

@@ -144,7 +144,8 @@ priv fn pc_cards(s: hemopod.model.State, w: f32, k: hemopod.theme.Look, mut v: u
 
 /// The state word a tile shows, or "" when the container simply runs. True marks a fault.
 priv fn remark(s: hemopod.model.State, c: hemopod.docker.Container) -> (str, bool) {
-    if hemopod.model.busy_with(s, c.id) is .Some(act) { return (act.doing(), false) }
+    let doing = hemopod.model.doing(s, c.id)
+    if !doing.is_empty() { return (doing, false) }
     if c.state != "running" { return (c.state.clone(), c.state == "dead" || c.state == "restarting") }
     if c.status.contains("(unhealthy)") { return ("unhealthy", true) }
     if c.status.contains("(health: starting)") { return ("starting", false) }
@@ -231,7 +232,11 @@ priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod
         v.row("head", ui.Box { h: .Fixed(hemopod.board.HEAD_H), align: .Center, gap: 10.0 }) { mut v =>
             v.text("name", s.groups[gi].name, k.head)
             v.text("live", if live == 0 { "not running" } else { "${live} running" }, k.muted)
-            if work is .Some((act, n)) { v.text("work", "${n} ${act.doing()}", k.warn) }
+            if work is .Some((act, n)) {
+                let late = hemopod.model.waiting(s, all)
+                let text = if late == 0 { "${n} ${act.doing()}" } else if n > late { "${n - late} ${act.doing()}, ${late} waiting" } else { "${late} waiting" }
+                v.text("work", text, k.warn)
+            }
             v.space()
             if sum_of(s, s.groups[gi]) is .Some((cpu, memory)) {
                 v.text("sum", "${hemopod.words.percent(cpu)} CPU   ${hemopod.words.size(memory.to_u64())}", k.muted)

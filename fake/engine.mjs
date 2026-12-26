@@ -1,4 +1,4 @@
-// [INPUT]: depends on node:net, node:fs, node:os, node:path
+// [INPUT]: depends on order.mjs; node:net, node:fs, node:os, node:path
 // [OUTPUT]: provides startEngine(name, options) -> { place, host, state, calls, stop }, placeOf(name) -> { place, host }, and a command line: node fake/engine.mjs NAME [MODE]
 // [POS]: stand-in for the Docker engine on a private named pipe, or on a private unix socket outside Windows. e2e.mjs and manual window checks use it, so no real container is touched.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,6 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { began, ended, inspect, projects } from './order.mjs';
 
 // ----------------------------------------------------------------------------
 // Data
@@ -44,7 +45,7 @@ const crowd = () => {
   rows[9].State = 'restarting';
   rows[17].State = 'paused';
   rows[2].Ports = [5432, 5433].map((p) => ({ PrivatePort: p, PublicPort: p, Type: 'tcp' }));
-  return [...rows, container(90, null, 'registry', 'running', [{ PrivatePort: 5000, PublicPort: 5000, Type: 'tcp' }]), container(91, null, 'hello', 'exited')];
+  return [...rows, container(90, null, 'registry', 'running', [{ PrivatePort: 5000, PublicPort: 5000, Type: 'tcp' }]), container(91, null, 'hello', 'exited'), ...projects()];
 };
 
 /** Each container keeps its own steady load, a little uneven, and its own amount of memory. */
@@ -97,7 +98,7 @@ const clear = (place) => new Promise((ok) => {
  */
 export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {} } = {}) {
   const { place, host } = placeOf(name);
-  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0, question: null, answers: [] };
+  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], events: [], ticks: 0, question: null, answers: [] };
   const open = new Set();
 
   const answer = async (method, url, sock, body) => {
@@ -123,6 +124,7 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
     const [, , cid, verb] = url.split('?')[0].split('/');
     const row = state.rows.find((c) => c.Id === cid);
     if (!row) return sock.end(json(404, { message: `No such container: ${cid.slice(0, 12)}` }));
+    if (verb === 'json') return sock.end(json(200, inspect(row)));
     if (verb === 'stats') return sock.end(json(200, stats(parseInt(cid.replace(/^a+/, ''), 16) || 0, row.State)));
     if (verb === 'logs') {
       const tail = Number(new URL(url, 'http://x').searchParams.get('tail'));
@@ -138,9 +140,11 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
     if (state.mode === 'stopfail') return sock.end(json(500, { message: 'cannot stop container: permission denied' }));
     const want = verb === 'stop' ? 'exited' : 'running';
     if (verb !== 'restart' && row.State === want) return sock.end(Buffer.from('HTTP/1.0 304 Not Modified\r\n\r\n'));
+    state.events.push(`${verb} ${row.Names[0].slice(1)}`);
     await new Promise((r) => setTimeout(r, state.stopMs));
     row.State = want;
     row.Status = want === 'running' ? 'Up 1 second' : 'Exited (0) 1 second ago';
+    (want === 'running' ? began : ended)(row, state.events);
     return sock.end(Buffer.from('HTTP/1.0 204 No Content\r\n\r\n'));
   };
 

@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line
-// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
+// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id)
 // [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
@@ -79,6 +79,8 @@ pub enum News {
     Measured(Vec<Usage>)
     /// This PC now, and the processor share since the reading before.
     Sampled { cpu: f32, pc: hemopod.host.Reading }
+    /// How the start or stop of a project moves on.
+    Ordered(Vec<hemopod.order.Word>)
 }
 
 /// What a background task has to do.
@@ -90,6 +92,8 @@ pub enum Job {
     Engine(hemopod.desktop.Turn)
     /// Measures these containers until the next Measure.
     Measure(Vec<str>)
+    /// Starts or stops a project in its order.
+    Order(hemopod.order.Round)
 }
 
 /// A container by its id. The name is for the user only.
@@ -124,6 +128,8 @@ pub struct Busy {
     pub act: hemopod.docker.Act
     /// The engine did it, and the list does not show it yet.
     pub done: bool = false
+    /// What it waits for, such as "waiting for db", or "".
+    pub wait: str = ""
 }
 
 /// The newest `HISTORY` values, oldest first, and how many ever came.
@@ -242,9 +248,12 @@ pub fn can(s: State, act: hemopod.docker.Act, i: u64) -> bool {
     }
 }
 
-/// True when `act` makes sense for at least one of these rows.
+/// "Start all" leaves out what `compose run` made for one command.
+priv fn spares(s: State, act: hemopod.docker.Act, i: u64) -> bool { act == .Start && s.rows[i].once }
+
+/// True when `act` for a project makes sense for at least one of these rows.
 pub fn can_any(s: State, act: hemopod.docker.Act, rows: Vec<u64>) -> bool {
-    for i in rows { if can(s, act, i) { return true } }
+    for i in rows { if can(s, act, i) && !spares(s, act, i) { return true } }
     false
 }
 
@@ -260,13 +269,26 @@ pub fn working(s: State, rows: Vec<u64>) -> Option<(hemopod.docker.Act, u64)> {
     if first is .Some(act) { .Some((act, n)) } else { .None }
 }
 
+/// The word for a container while an action runs for it, or "".
+pub fn doing(s: State, id: str) -> str {
+    for b in s.busy { if b.id == id { return if b.wait.is_empty() { b.act.doing() } else { b.wait.clone() } } }
+    ""
+}
+
+/// How many of these rows wait for their turn.
+pub fn waiting(s: State, rows: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for i in rows { for b in s.busy { if b.id == s.rows[i].id && !b.wait.is_empty() { n += 1 } } }
+    n
+}
+
 /// The containers of `whom` that `act` makes sense for now.
 priv fn targets_of(s: State, act: hemopod.docker.Act, whom: Whom) -> Vec<Target> {
     let out: Vec<Target> = []
     for i in 0..s.rows.len() {
         let meant = match whom {
             .Box(key) => key_of(s.rows[i].id) == key
-            .Project(key) => key_of(s.rows[i].project) == key
+            .Project(key) => key_of(s.rows[i].project) == key && !spares(s, act, i)
         }
         if meant && can(s, act, i) { out.push(Target { id: s.rows[i].id.clone(), name: s.rows[i].name.clone() }) }
     }
@@ -298,7 +320,8 @@ pub fn question(s: State) -> Question {
             let verb = if e.act == .Restart { "Restart" } else { "Stop" }
             if !e.project.is_empty() {
                 let n = e.targets.len()
-                return Question { verb, title: "${verb} all of ${e.project}?", what: "This stops ${count(n)}. ${if n == 1 { "It stays" } else { "They stay" }} stopped until you start ${if n == 1 { "it" } else { "them" }} again. Other projects keep running." }
+                let late = waiting(s, [i for i in 0..s.rows.len() if s.rows[i].project == e.project])
+                return Question { verb, title: "${verb} all of ${e.project}?", what: "This stops ${count(n)}. ${if n == 1 { "It stays" } else { "They stay" }} stopped until you start ${if n == 1 { "it" } else { "them" }} again.${if late > 0 { " What still waits to start stays stopped." } else { "" }} Other projects keep running." }
             }
             let what = if e.act == .Restart { "It is unavailable until it is up again. The other containers keep running." }
                 else { "It stays stopped until you start it again. The other containers keep running." }
@@ -390,13 +413,15 @@ priv fn tell(mut s: State, move text: str) {
     s.noticed = true
 }
 
-priv fn perform(mut s: State, act: hemopod.docker.Act, targets: Vec<Target>) {
+/// Runs `act` for all `targets`. Those of a `project` go in its order.
+priv fn perform(mut s: State, act: hemopod.docker.Act, project: str, targets: Vec<Target>) {
     // A notice of actions that still run stays, so that a new one does not hide what failed.
     if s.busy.len() == 0 { s.noticed = false }
     for t in targets {
-        s.busy.push(Busy { id: t.id.clone(), act })
-        s.jobs.push(.Act { id: t.id.clone(), name: t.name.clone(), act })
+        s.busy.push(Busy { id: t.id.clone(), act, wait: if project.is_empty() { "" } else { hemopod.order.WAITING.clone() } })
+        if project.is_empty() { s.jobs.push(.Act { id: t.id.clone(), name: t.name.clone(), act }) }
     }
+    if !project.is_empty() { s.jobs.push(.Order(hemopod.order.plan(act, project, s.rows, [t.id.clone() for t in targets]))) }
 }
 
 /// Moves the splash on. True while there is something new to draw.
@@ -447,9 +472,9 @@ pub fn update(mut s: State, msg: Msg) {
             if s.asking { return }
             let targets = targets_of(s, act, whom)
             if targets.len() == 0 { return }
-            if act == .Start { perform(mut s, act, targets); return }
             let project = ""
             if whom is .Project(_) { project = project_of(s, targets[0].id) }
+            if act == .Start { perform(mut s, act, project, targets); return }
             s.ask = .Boxes(Errand { act, project, targets })
             s.asking = true
         }
@@ -458,11 +483,12 @@ pub fn update(mut s: State, msg: Msg) {
             s.asking = false
             let act: hemopod.docker.Act = .Stop
             let left: Vec<Target> = []
+            let project = ""
             match s.ask {
                 .EngineOff => { if can_turn(s, .Off) { turn_to(mut s, .Off) }; return }
-                .Boxes(e) => { act = e.act; left = left_of(s, e) }
+                .Boxes(e) => { act = e.act; project = e.project.clone(); left = left_of(s, e) }
             }
-            if left.len() > 0 { perform(mut s, act, left) }
+            if left.len() > 0 { perform(mut s, act, project, left) }
         }
     }
 }
@@ -576,6 +602,16 @@ pub fn apply(mut s: State, move news: News) -> bool {
             s.pc_cpu.add(cpu)
             s.pc_memory.add(pc.memory_used.to_f32())
             true
+        }
+        .Ordered(words) => {
+            for w in words {
+                match w {
+                    .Waits { id, what } => { for b in mut s.busy { if b.id == id { b.wait = what.clone() } } }
+                    .Free(id) => s.busy.retain { b => b.id != id }
+                    .Told(text) => tell(mut s, text.clone())
+                }
+            }
+            words.len() > 0
         }
     }
 }

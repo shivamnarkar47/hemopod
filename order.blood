@@ -1,0 +1,470 @@
+// [INPUT]: depends on hemopod.docker (Container, Act, Life); hemopod.model.is_up; hemopod.words.short_name; std.text
+// [OUTPUT]: provides Until, Need, Stage, Member, Round, Move, Word, Reading, needs_of(label), plan(act, project, rows, chosen), wanted(round), learn(round, readings), done(round, id, worked, now), step(round, now), give_up(round, why), over(round), halted(round, id, comes_back, now), works_on(round, id), HEALTH_S, JOB_S, LATE_S, WAITING
+// [POS]: the order in which a project starts and stops, as Compose does it. Pure: round.blood asks the engine and tells this file what it said.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.order
+
+/// How long a container may take to become healthy, and a one-time job to end.
+pub const HEALTH_S: u64 = 300
+pub const JOB_S: u64 = 1800
+/// How long a container that someone else starts may stay down before nobody waits for it any more.
+pub const LATE_S: u64 = 60
+/// What a tile says until the first step.
+pub const WAITING: str = "waiting"
+/// Names a notice gives before it only counts.
+priv const NAMES: u64 = 4
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+/// What a dependency has to reach.
+@derive(Copy, Eq, Show)
+pub enum Until {
+    Started
+    Healthy
+    /// It ran to its end with exit code 0.
+    Ended
+    /// Healthy, or only running when it has no health check. Compose reads its oldest labels this way.
+    Ready
+}
+
+/// One entry of the depends_on label.
+@derive(Eq, Show)
+pub struct Need {
+    pub service: str
+    pub until: Until
+}
+
+/// A `Need` with the places of its containers in `Round.members`.
+priv struct Link {
+    on: Vec<u64>
+    until: Until
+}
+
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    /// A one-time job: whether it has to run depends on how it ended last.
+    Asking
+    Waiting
+    /// The engine works on it.
+    Sent
+    /// The engine did it, or nothing had to be done.
+    Through
+    /// A one-time job that already ended well.
+    Spared
+    /// It will not be done.
+    Lost
+}
+
+pub struct Member {
+    pub id: str
+    /// Short for a sentence that names the project, and whole.
+    pub name: str
+    pub full: str
+    /// The user's action is for it. The others only count as dependencies.
+    pub chosen: bool
+    pub stage: Stage
+    links: Vec<Link>
+    /// It was up when the round began.
+    was_up: bool
+    life: hemopod.docker.Life
+    /// When it got through, in seconds of the round's clock.
+    since: u64
+    /// The text its tile shows.
+    wait: str
+    /// The window knows that the round is done with it.
+    freed: bool
+    /// Why others cannot count on it, or "".
+    fault: str
+    /// The member whose fault this one suffers from.
+    cause: u64
+}
+
+/// One "Start all" or "Stop all".
+pub struct Round {
+    pub act: hemopod.docker.Act
+    pub project: str
+    pub members: Vec<Member>
+    /// The user knows that it was given up.
+    quit: bool
+}
+
+/// What the window has to know.
+@derive(Eq, Show)
+pub enum Word {
+    /// The container waits for `what`. "" means that its turn has come.
+    Waits { id: str, what: str }
+    /// The round is done with the container without having touched it.
+    Free(str)
+    /// One line for the notice.
+    Told(str)
+}
+
+/// What to do after a step.
+pub struct Move {
+    /// Containers whose turn has come: id and whole name.
+    pub go: Vec<(str, str)>
+    pub words: Vec<Word>
+}
+
+pub struct Reading {
+    pub id: str
+    pub life: hemopod.docker.Life
+}
+
+// ----------------------------------------------------------------------------
+// Labels
+// ----------------------------------------------------------------------------
+
+/// Reads "db:service_healthy:false,migrate:service_completed_successfully:true". Compose 2.0 wrote only the names,
+/// and 1.x no label at all. The third part is about restarts and plays no role here.
+pub fn needs_of(label: str) -> Vec<Need> {
+    let out: Vec<Need> = []
+    for entry in label.split(",") {
+        let parts = entry.trim().split(":")
+        if parts.len() == 0 || parts[0].is_empty() { continue }
+        let word = if parts.len() > 1 { parts[1].clone() } else { "" }
+        let until: Until = if word == "service_healthy" { .Healthy }
+            else if word == "service_completed_successfully" { .Ended }
+            else if word.is_empty() || word == "running_or_healthy" { .Ready }
+            else { .Started }
+        out.push(Need { service: parts[0].clone(), until })
+    }
+    out
+}
+
+// ----------------------------------------------------------------------------
+// Plan
+// ----------------------------------------------------------------------------
+
+/// For each service the services it reaches over any number of steps.
+priv fn reach_of(edges: Vec<Vec<u64>>) -> Vec<Vec<bool>> {
+    let all: Vec<Vec<bool>> = []
+    for start in 0..edges.len() {
+        let seen: Vec<bool> = [false for _ in 0..edges.len()]
+        let open: Vec<u64> = [start]
+        let at: u64 = 0
+        while at < open.len() {
+            let from = open[at]
+            at += 1
+            for to in edges[from] { if !seen[to] { seen[to] = true; open.push(to) } }
+        }
+        all.push(seen)
+    }
+    all
+}
+
+/// The round that brings `chosen` of `project` to where `act` sends them. A dependency without a container
+/// in the project is left out, and so is one that closes a cycle: neither can ever be met.
+pub fn plan(act: hemopod.docker.Act, project: str, rows: Vec<hemopod.docker.Container>, chosen: Vec<str>) -> Round {
+    let mine: Vec<u64> = [i for i in 0..rows.len() if rows[i].project == project]
+    let services: Vec<str> = []
+    // The containers of each service. `compose run` makes one more of a service, and nobody waits for that one.
+    let boxes: Vec<Vec<u64>> = []
+    let place: Map<str, u64> = Map.new<str, u64>()
+    for n in 0..mine.len() {
+        let c = rows[mine[n]]
+        if c.service.is_empty() || c.once { continue }
+        match place.lookup(c.service) {
+            .Some(at) => boxes[at].push(n)
+            .None => {
+                place.insert(c.service.clone(), services.len())
+                services.push(c.service.clone())
+                boxes.push([n])
+            }
+        }
+    }
+    let edges: Vec<Vec<u64>> = [[] for _ in 0..services.len()]
+    for at in 0..services.len() {
+        for n in boxes[at] {
+            for need in needs_of(rows[mine[n]].depends_on) { if place.lookup(need.service) is .Some(to) { edges[at].push(to) } }
+        }
+    }
+    let reach = reach_of(edges)
+    let members: Vec<Member> = []
+    let jobs: Vec<u64> = []
+    for n in 0..mine.len() {
+        let c = rows[mine[n]]
+        let links: Vec<Link> = []
+        let own: Option<u64> = if c.service.is_empty() || c.once { .None } else { place.lookup(c.service) }
+        for need in needs_of(c.depends_on) {
+            let .Some(to) = place.lookup(need.service) else { continue }
+            if own is .Some(at) && (at == to || reach[to][at]) { continue }
+            if need.until == .Ended { for b in boxes[to] { jobs.push(b) } }
+            links.push(Link { on: boxes[to].clone(), until: need.until })
+        }
+        members.push(Member {
+            id: c.id.clone(), name: hemopod.words.short_name(c.name, project), full: c.name.clone(), chosen: chosen.contains(c.id), stage: .Waiting, links
+            was_up: hemopod.model.is_up(c), life: .Unknown, since: 0, wait: WAITING, freed: false, fault: "", cause: n
+        })
+    }
+    if act == .Start {
+        for m in mut members { if !m.chosen { m.stage = .Through } }
+        for n in jobs { if members[n].chosen { members[n].stage = .Asking } }
+    }
+    Round { act, project: project.clone(), members, quit: false }
+}
+
+priv fn pending(m: Member) -> bool { m.chosen && (m.stage == .Asking || m.stage == .Waiting) }
+
+/// True when nothing is left to do or to wait for.
+pub fn over(r: Round) -> bool {
+    for m in r.members { if pending(m) || (m.chosen && m.stage == .Sent) { return false } }
+    true
+}
+
+// ----------------------------------------------------------------------------
+// What the engine says
+// ----------------------------------------------------------------------------
+
+/// The containers whose state decides the next step.
+pub fn wanted(r: Round) -> Vec<str> {
+    if r.act != .Start { return [] }
+    let ask: Vec<bool> = [m.stage == .Asking for m in r.members]
+    for m in r.members {
+        if m.stage != .Waiting { continue }
+        for l in m.links { for d in l.on {
+            let on = r.members[d]
+            if on.stage == .Through && on.fault.is_empty() && !(l.until == .Started && (on.chosen || on.was_up)) { ask[d] = true }
+        } }
+    }
+    [r.members[i].id.clone() for i in 0..ask.len() if ask[i]]
+}
+
+pub fn learn(mut r: Round, readings: Vec<Reading>) {
+    for x in readings {
+        for m in mut r.members {
+            if m.id != x.id { continue }
+            m.life = x.life
+            if m.stage != .Asking { continue }
+            match x.life {
+                .Unknown => {}
+                .Ended(code) => m.stage = if code == 0 { .Spared } else { .Waiting }
+                _ => m.stage = .Waiting
+            }
+        }
+    }
+}
+
+/// The engine is done with container `id`. A failed stop does not keep the others up.
+pub fn done(mut r: Round, id: str, worked: bool, now: u64) {
+    for i in 0..r.members.len() {
+        if r.members[i].id != id || r.members[i].stage != .Sent { continue }
+        r.members[i].since = now
+        r.members[i].life = .Unknown
+        r.members[i].stage = if worked || r.act != .Start { .Through } else { .Lost }
+        if r.members[i].stage == .Lost { r.members[i].fault = "${r.members[i].name} could not start" }
+    }
+}
+
+/// The user stops or restarts container `id` by itself while the project starts.
+pub fn halted(mut r: Round, id: str, comes_back: bool, now: u64) {
+    if r.act != .Start { return }
+    for m in mut r.members {
+        if m.id != id || m.stage != .Through { continue }
+        if comes_back {
+            // Until it is back it looks like one that ended.
+            m.chosen = false
+            m.was_up = false
+            m.since = now
+            m.life = .Unknown
+        } else { m.fault = "${m.name} was stopped" }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Steps
+// ----------------------------------------------------------------------------
+
+priv enum Verdict {
+    Met
+    Wait
+    /// It can no longer be met.
+    Never(str)
+}
+
+/// Whether a container that is not up, though it should be, may still come.
+priv fn down(m: Member, why: str, now: u64) -> Verdict {
+    if !m.chosen && !m.was_up && now < m.since + LATE_S { .Wait } else { .Never("${m.name} ${why}") }
+}
+
+/// Whether container `m`, which the engine started or nobody has to start, reached `until`.
+priv fn verdict(m: Member, until: Until, now: u64) -> Verdict {
+    let late = now >= m.since + (if until == .Ended { JOB_S } else { HEALTH_S })
+    match until {
+        .Started => {
+            if m.chosen || m.was_up { return .Met }
+            match m.life {
+                .Unknown => if now < m.since + LATE_S { .Wait } else { .Never("${m.name} is not running") }
+                .Ended(_) | .Fresh => down(m, "is not running", now)
+                .Gone => .Never("${m.name} was removed")
+                _ => .Met
+            }
+        }
+        .Ended => {
+            match m.life {
+                .Ended(code) => if code == 0 { .Met } else { down(m, "ended with exit code ${code}", now) }
+                .Gone => .Never("${m.name} was removed")
+                .Fresh => down(m, "is not running", now)
+                _ => if late { .Never("${m.name} did not end within ${JOB_S / 60} minutes") } else { .Wait }
+            }
+        }
+        .Healthy | .Ready => {
+            match m.life {
+                .Healthy => .Met
+                .Up => if until == .Ready { .Met } else { .Never("${m.name} has no health check") }
+                .Unhealthy => .Never("${m.name} is unhealthy")
+                .Ended(code) => down(m, "stopped with exit code ${code}", now)
+                .Fresh => down(m, "is not running", now)
+                .Gone => .Never("${m.name} was removed")
+                .Unknown | .Starting | .Restarting => if late { .Never("${m.name} was not healthy within ${HEALTH_S / 60} minutes") } else { .Wait }
+            }
+        }
+    }
+}
+
+/// What the turn of one container depends on.
+priv enum Turn {
+    Now
+    /// The first member it waits for.
+    After(u64)
+    /// The member at fault, and its fault.
+    Off { cause: u64, fault: str }
+}
+
+priv fn start_turn(r: Round, i: u64, now: u64) -> Turn {
+    let after: Option<u64> = .None
+    for l in r.members[i].links { for d in l.on {
+        let on = r.members[d]
+        if on.stage == .Spared && on.fault.is_empty() { continue }
+        if !on.fault.is_empty() { return .Off { cause: on.cause, fault: on.fault.clone() } }
+        let what: Verdict = if on.stage == .Through { verdict(on, l.until, now) } else { .Wait }
+        match what {
+            .Met => {}
+            .Wait => { if after is .None { after = .Some(d) } }
+            .Never(why) => return .Off { cause: d, fault: why.clone() }
+        }
+    } }
+    if after is .Some(d) { .After(d) } else { .Now }
+}
+
+/// For each member those that need it.
+priv fn users_of(r: Round) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[] for _ in 0..r.members.len()]
+    for i in 0..r.members.len() { for l in r.members[i].links { for d in l.on { out[d].push(i) } } }
+    out
+}
+
+priv fn listed(names: Vec<str>) -> str {
+    let n = names.len()
+    if n == 1 { return names[0].clone() }
+    if n <= NAMES { return "${std.text.join(names.slice(0, n - 1), ", ")} and ${names[n - 1]}" }
+    "${std.text.join(names.slice(0, NAMES), ", ")} and ${n - NAMES} more"
+}
+
+/// One line for all that `names` lose for the same reason.
+priv fn line(project: str, names: Vec<str>, why: str) -> str {
+    "${project}: ${listed(names)} ${if names.len() == 1 { "was" } else { "were" }} not started, because ${why}"
+}
+
+priv fn say_wait(mut m: Member, what: str, mut words: Vec<Word>) {
+    if m.wait == what { return }
+    m.wait = what.clone()
+    words.push(.Waits { id: m.id.clone(), what: what.clone() })
+}
+
+/// Lets go of what cannot be started any more, down the whole chain. Each cause gives one line.
+priv fn drop_lost(mut r: Round, now: u64, mut words: Vec<Word>) {
+    let causes: Vec<u64> = []
+    let whys: Vec<str> = []
+    let names: Vec<Vec<str>> = []
+    let again = true
+    while again {
+        again = false
+        for i in 0..r.members.len() {
+            if !pending(r.members[i]) { continue }
+            let turn = start_turn(r, i, now)
+            let .Off { cause, fault } = turn else { continue }
+            again = true
+            r.members[i].stage = .Lost
+            r.members[i].cause = cause
+            r.members[i].fault = fault.clone()
+            words.push(.Free(r.members[i].id.clone()))
+            let at = causes.len()
+            for n in 0..causes.len() { if causes[n] == cause { at = n } }
+            if at == causes.len() { causes.push(cause); whys.push(fault.clone()); names.push([]) }
+            names[at].push(r.members[i].name.clone())
+        }
+    }
+    for n in 0..causes.len() { words.push(.Told(line(r.project, names[n], whys[n]))) }
+}
+
+/// Moves the round on: whose turn it is now, and what changed for the window.
+pub fn step(mut r: Round, now: u64) -> Move {
+    let go: Vec<(str, str)> = []
+    let words: Vec<Word> = []
+    if r.act == .Start {
+        for m in mut r.members {
+            if m.stage == .Asking && now >= LATE_S { m.stage = .Lost; m.fault = "the engine does not say how ${m.name} ended"; words.push(.Free(m.id.clone())) }
+            if m.stage == .Spared && !m.freed { m.freed = true; words.push(.Free(m.id.clone())) }
+        }
+        drop_lost(mut r, now, mut words)
+        for i in 0..r.members.len() {
+            if r.members[i].stage != .Waiting || !r.members[i].chosen { continue }
+            match start_turn(r, i, now) {
+                .Now => {
+                    r.members[i].stage = .Sent
+                    say_wait(mut r.members[i], "", mut words)
+                    go.push((r.members[i].id.clone(), r.members[i].full.clone()))
+                }
+                .After(d) => { let what = "waiting for ${r.members[d].name}"; say_wait(mut r.members[i], what, mut words) }
+                .Off { .. } => {}
+            }
+        }
+        return Move { go, words }
+    }
+    // A container goes down once all that need it are down. One that is down already passes the turn on.
+    let users = users_of(r)
+    let again = true
+    while again {
+        again = false
+        for i in 0..r.members.len() {
+            if r.members[i].stage != .Waiting { continue }
+            let after: Option<u64> = .None
+            for u in users[i] { if after is .None && r.members[u].stage != .Through { after = .Some(u) } }
+            if after is .Some(u) {
+                if r.members[i].chosen { let what = "waiting for ${r.members[u].name}"; say_wait(mut r.members[i], what, mut words) }
+                continue
+            }
+            if r.members[i].chosen {
+                r.members[i].stage = .Sent
+                say_wait(mut r.members[i], "", mut words)
+                go.push((r.members[i].id.clone(), r.members[i].full.clone()))
+            } else {
+                r.members[i].stage = .Through
+                again = true
+            }
+        }
+    }
+    Move { go, words }
+}
+
+/// Ends the round: what still waits is let go. `why` goes to the user once, unless it is "".
+pub fn give_up(mut r: Round, why: str) -> Vec<Word> {
+    let words: Vec<Word> = []
+    for m in mut r.members {
+        if !pending(m) { continue }
+        m.stage = .Lost
+        words.push(.Free(m.id.clone()))
+    }
+    if !why.is_empty() && !r.quit { words.push(.Told("${r.project}: the ${r.act.word()} was given up, because ${why}")) }
+    r.quit = true
+    words
+}
+
+/// True when the engine works on container `id` for this round.
+pub fn works_on(r: Round, id: str) -> bool {
+    for m in r.members { if m.id == id && m.stage == .Sent { return true } }
+    false
+}
