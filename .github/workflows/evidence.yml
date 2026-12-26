@@ -1,0 +1,41 @@
+# Temporary: records which events a real engine sends when containers end in different ways. Removed again in the next commit.
+name: evidence
+on:
+  push:
+    branches: [tray]
+permissions:
+  contents: read
+jobs:
+  events:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - run: |
+          docker version --format '{{.Server.Version}} api {{.Server.APIVersion}}'
+          docker pull -q busybox; docker pull -q nginx:alpine
+          start=$(date +%s)
+          docker run -d --name exit0 busybox true
+          docker run -d --name exit3 busybox sh -c 'sleep 1; exit 3'
+          docker run -d --name oom --memory 16m --memory-swap 16m busybox sh -c 'sleep 1; tail /dev/zero'
+          docker run -d --name loop --restart always busybox sh -c 'exit 5'
+          docker run -d --name stop_ignored busybox sleep 1000
+          docker run -d --name stop_nginx nginx:alpine
+          docker run -d --name killed busybox sleep 1000
+          docker run -d --name inside busybox sh -c 'sleep 1; kill -9 $$; sleep 5'
+          docker run -d --name hup nginx:alpine
+          docker run -d --name restarted busybox sleep 1000
+          docker run -d --name removed busybox sleep 1000
+          docker run -d --name sick --health-cmd false --health-interval 1s --health-retries 2 busybox sleep 1000
+          docker run -d --name shutdown_bad --stop-signal TERM busybox sh -c 'trap "exit 1" TERM; while :; do sleep 0.2; done'
+          sleep 4
+          docker stop -t 1 stop_ignored stop_nginx; docker kill killed; docker kill -s HUP hup; docker restart -t 1 restarted; docker rm -f removed
+          sleep 2
+          curl -s --unix-socket /var/run/docker.sock "http://d/containers/json?all=1" | jq -r '.[] | [.Names[0], .State, .Status] | @tsv'
+          show() { curl -sD- --unix-socket /var/run/docker.sock -G "http://d/events" --data-urlencode "since=$1" --data-urlencode "until=$(date +%s)" --data-urlencode 'filters={"type":["container"],"event":["die","kill","oom","stop","start","restart","health_status","destroy"]}' | sed 's/\r$//' | grep '^[{D]' | sed 's/^Date.*/"&"/' | jq -r 'if type=="string" then . else [.timeNano, .Actor.Attributes.name, .Action, .Actor.Attributes.exitCode // "-", .Actor.Attributes.signal // "-"] | @tsv end'; }
+          echo '=== each'; show "$start" | grep -v '	loop	'; echo '=== loop'; show "$start" | grep '	loop	' | head -30
+          echo '=== one raw'; curl -s --unix-socket /var/run/docker.sock -G "http://d/events" --data-urlencode "since=$start" --data-urlencode "until=$(date +%s)" --data-urlencode 'filters={"event":["oom","health_status"]}' | head -3
+          echo '=== engine stops while this listens'
+          curl -sN --unix-socket /var/run/docker.sock -G "http://d/events" --data-urlencode 'filters={"type":["container"]}' > live & 
+          sleep 1; sudo systemctl stop docker.socket docker; jq -r '[.timeNano, .Actor.Attributes.name, .Action, .Actor.Attributes.exitCode // "-", .Actor.Attributes.signal // "-"] | @tsv' live
+          before=$(date +%s); echo '=== engine starts again'; sudo systemctl start docker; sleep 3; show "$((before - 5))" | head -30
+          echo '=== engine killed, then started'; before=$(date +%s); sudo systemctl kill -s KILL docker containerd; sleep 1; sudo systemctl reset-failed docker || true; sudo systemctl start docker; sleep 4; show "$((before - 1))" | head -30
