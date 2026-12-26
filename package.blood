@@ -11,7 +11,8 @@ Package {
             "CreateFileW", "WaitNamedPipeW", "PeekNamedPipe", "ReadFile", "WriteFile", "CloseHandle", "GetLastError",
             "GetSystemTimes", "GlobalMemoryStatusEx", "GetDiskFreeSpaceExW", "GetActiveProcessorCount",
             "ShellExecuteW", "GetFileAttributesW",
-            "FindWindowExW", "GetWindowThreadProcessId", "GetCurrentThreadId", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "SendMessageW", "SystemParametersInfoW", "DwmSetWindowAttribute"
+            "FindWindowExW", "GetWindowThreadProcessId", "GetCurrentThreadId", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "SendMessageW", "SystemParametersInfoW", "DwmSetWindowAttribute",
+            "mach_host_self", "host_statistics", "host_statistics64", "sysconf", "statfs"
         ]
         windows: Link { libs: ["shell32", "user32", "dwmapi"] }
     }

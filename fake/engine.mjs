@@ -1,8 +1,11 @@
-// [INPUT]: depends on node:net
-// [OUTPUT]: provides startEngine(name, options) -> { pipe, host, calls, set, stop }, and a command line: node fake/engine.mjs NAME [MODE]
-// [POS]: stand-in for the Docker engine on a private named pipe. e2e.mjs and manual window checks use it, so no real container is touched.
+// [INPUT]: depends on node:net, node:fs, node:os, node:path
+// [OUTPUT]: provides startEngine(name, options) -> { place, host, state, calls, stop }, placeOf(name) -> { place, host }, and a command line: node fake/engine.mjs NAME [MODE]
+// [POS]: stand-in for the Docker engine on a private named pipe, or on a private unix socket outside Windows. e2e.mjs and manual window checks use it, so no real container is touched.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
+import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // ----------------------------------------------------------------------------
@@ -74,12 +77,26 @@ const json = (code, value) => reply(code, 'application/json', JSON.stringify(val
 // Server
 // ----------------------------------------------------------------------------
 
+/** Where the engine called `name` listens, and the DOCKER_HOST that leads there. */
+export const placeOf = (name) => {
+  if (process.platform === 'win32') return { place: `\\\\.\\pipe\\${name}`, host: `npipe:////./pipe/${name}` };
+  const place = path.join(os.tmpdir(), `${name}.sock`);
+  return { place, host: `unix://${place}` };
+};
+
+/** Removes the socket file an ended engine left behind. One that still answers stays, and listen() then fails. */
+const clear = (place) => new Promise((ok) => {
+  if (process.platform === 'win32') return ok();
+  const s = net.connect(place, () => { s.destroy(); ok(); });
+  s.on('error', (e) => { if (e.code === 'ECONNREFUSED') fs.rmSync(place, { force: true }); ok(); });
+});
+
 /**
  * Modes: ok, stall (accepts and never answers), demo (many projects), drip (answers 1 byte at a time, slowly), cut (stops in the middle
  * of the promised body), garbage, error (500), biglog (a first log reply over the limit), tty, stopfail.
  */
 export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {} } = {}) {
-  const pipe = `\\\\.\\pipe\\${name}`;
+  const { place, host } = placeOf(name);
   const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0, question: null, answers: [] };
   const open = new Set();
 
@@ -142,10 +159,10 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
       void answer(method, url, sock, body);
     });
   });
-  await new Promise((ok, no) => server.once('error', no).listen(pipe, ok));
+  await clear(place);
+  await new Promise((ok, no) => server.once('error', no).listen(place, ok));
   return {
-    pipe, state, calls: state.calls,
-    host: `npipe:////./pipe/${name}`,
+    place, host, state, calls: state.calls,
     stop: () => new Promise((ok) => { server.close(ok); for (const s of open) s.destroy(); }),
   };
 }

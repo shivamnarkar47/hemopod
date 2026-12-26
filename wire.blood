@@ -1,0 +1,44 @@
+// [INPUT]: depends on hemopod.npipe.exchange on Windows, hemopod.usock.exchange elsewhere; std.sys.Clock
+// [OUTPUT]: provides exchange(place, request, limit) -> reply bytes, Limit, TooLarge, TimedOut, check_time(), CHUNK, MAX_NAP_MS
+// [POS]: transport of hemopod: one request on one local connection, whatever the system calls it. docker.blood calls it.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.wire
+
+/// The most bytes one read or write moves.
+pub const CHUNK: u64 = 65536u64
+/// The longest a wait goes on without looking at the deadline and at cancellation.
+pub const MAX_NAP_MS: u64 = 16u64
+
+/// What one exchange may cost.
+@derive(Copy)
+pub struct Limit {
+    pub bytes: u64
+    pub ms: u64
+}
+
+/// The reply passed the caller's size limit.
+@derive(Copy, Show)
+pub struct TooLarge { pub max: u64 }
+
+/// The server did not finish its reply in time.
+@derive(Copy, Show)
+pub struct TimedOut { pub ms: u64 }
+
+/// Fails once `limit.ms` have passed since `start`.
+pub fn check_time(start: u64, limit: Limit) needs { std.sys.Clock } fails { TimedOut } {
+    let now = std.sys.Clock.now()
+    if now > start && (now - start) / 1_000_000 >= limit.ms { fail TimedOut { ms: limit.ms } }
+}
+
+/// Sends `request` on a new connection to `place` and returns every byte up to the server's close.
+/// `place` is a pipe path on Windows and a socket path elsewhere. Nobody there reads as `IoKind.NotFound`.
+pub fn exchange(place: str, request: [u8], limit: Limit) -> std.bytes.Bytes
+    needs { hemopod.npipe.Kernel, std.os.Libc, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError, TooLarge, TimedOut, std.tasks.Cancelled }
+{
+    if std.os.target() is .Windows {
+        hemopod.npipe.exchange(place, request, limit)?
+    } else {
+        hemopod.usock.exchange(place, request, limit)?
+    }
+}

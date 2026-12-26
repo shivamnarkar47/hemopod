@@ -1,6 +1,6 @@
-// [INPUT]: depends on kernel32 (CreateFileW, WaitNamedPipeW, PeekNamedPipe, ReadFile, WriteFile, CloseHandle, GetLastError); std.sys.utf8_to_utf16_nul, std.sys.win_error_to_io; std.sys.Clock; std.tasks.sleep
-// [OUTPUT]: provides exchange(pipe, request, limit) -> reply bytes over one Windows named pipe connection, Limit, TooLarge, TimedOut
-// [POS]: transport leaf of hemopod. docker.blood calls it. It knows bytes, not HTTP or Docker.
+// [INPUT]: depends on kernel32 (CreateFileW, WaitNamedPipeW, PeekNamedPipe, ReadFile, WriteFile, CloseHandle, GetLastError); std.sys.utf8_to_utf16_nul, std.sys.win_error_to_io; hemopod.wire (Limit, check_time); std.sys.Clock; std.tasks.sleep
+// [OUTPUT]: provides exchange(pipe, request, limit) -> reply bytes over one Windows named pipe connection, extern service Kernel
+// [POS]: transport leaf of hemopod on Windows, twin of usock.blood. wire.blood calls it. It knows bytes, not HTTP or Docker.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.npipe
 
@@ -24,9 +24,6 @@ priv const ANONYMOUS_TO_SERVER: u32 = 0x0010_0000u32
 priv const ERROR_BROKEN_PIPE: u32 = 109u32
 priv const ERROR_PIPE_BUSY: u32 = 231u32
 priv const ERROR_PIPE_NOT_CONNECTED: u32 = 233u32
-priv const CHUNK: u64 = 65536u64
-/// The longest a wait goes on without looking at the deadline and at cancellation.
-priv const MAX_NAP_MS: u64 = 16u64
 
 @target(os: "windows")
 pub shareable extern service Kernel {
@@ -43,21 +40,6 @@ pub shareable extern service Kernel {
 // One request, one connection
 // ----------------------------------------------------------------------------
 
-/// What one exchange may cost.
-@derive(Copy)
-pub struct Limit {
-    pub bytes: u64
-    pub ms: u64
-}
-
-/// The reply passed the caller's size limit.
-@derive(Copy, Show)
-pub struct TooLarge { pub max: u64 }
-
-/// The server did not finish its reply in time.
-@derive(Copy, Show)
-pub struct TimedOut { pub ms: u64 }
-
 priv fn count_of(c: Option<Count>) -> u64 {
     match c {
         .Some(n) => n.value.to_u64()
@@ -65,16 +47,10 @@ priv fn count_of(c: Option<Count>) -> u64 {
     }
 }
 
-/// Fails once `limit.ms` have passed since `start`.
-priv fn check_time(start: u64, limit: Limit) needs { std.sys.Clock } fails { TimedOut } {
-    let now = std.sys.Clock.now()
-    if now > start && (now - start) / 1_000_000 >= limit.ms { fail TimedOut { ms: limit.ms } }
-}
-
 /// Opens `pipe`, and waits for a free instance while every one is taken.
-priv fn connect(pipe: str, start: u64, limit: Limit) -> u64
+priv fn connect(pipe: str, start: u64, limit: hemopod.wire.Limit) -> u64
     needs { Kernel, std.sys.Clock, std.tasks.Tasks }
-    fails { std.sys.IoError, TimedOut, std.tasks.Cancelled }
+    fails { std.sys.IoError, hemopod.wire.TimedOut, std.tasks.Cancelled }
 {
     let wide = std.sys.utf8_to_utf16_nul(pipe)
     loop {
@@ -82,7 +58,7 @@ priv fn connect(pipe: str, start: u64, limit: Limit) -> u64
         if h != INVALID_HANDLE { break h }
         let code = Kernel.last_error()
         if code != ERROR_PIPE_BUSY { fail std.sys.win_error_to_io(code, pipe) }
-        check_time(start, limit)?
+        hemopod.wire.check_time(start, limit)?
         let _ = Kernel.wait_pipe(wide.view_of(), 50)
         std.tasks.sleep(std.time.millis(1))?
     }
@@ -92,9 +68,9 @@ priv fn connect(pipe: str, start: u64, limit: Limit) -> u64
 ///
 /// `ReadFile` runs only after `PeekNamedPipe` reports bytes, so no read blocks. A stalled server
 /// costs `limit.ms`, and cancelling the task's scope ends the wait within `MAX_NAP_MS`.
-pub fn exchange(pipe: str, request: [u8], limit: Limit) -> std.bytes.Bytes
+pub fn exchange(pipe: str, request: [u8], limit: hemopod.wire.Limit) -> std.bytes.Bytes
     needs { Kernel, std.sys.Clock, std.tasks.Tasks }
-    fails { std.sys.IoError, TooLarge, TimedOut, std.tasks.Cancelled }
+    fails { std.sys.IoError, hemopod.wire.TooLarge, hemopod.wire.TimedOut, std.tasks.Cancelled }
 {
     let start = std.sys.Clock.now()
     let h = connect(pipe, start, limit)?
@@ -103,16 +79,16 @@ pub fn exchange(pipe: str, request: [u8], limit: Limit) -> std.bytes.Bytes
     let sent: u64 = 0
     while sent < request.len {
         let wrote: Option<Count> = .Some(Count { value: 0 })
-        check_time(start, limit)?
+        hemopod.wire.check_time(start, limit)?
         let left = request.len - sent
-        let n = if left < CHUNK { left } else { CHUNK }
+        let n = if left < hemopod.wire.CHUNK { left } else { hemopod.wire.CHUNK }
         let ok = Kernel.write_file(.Some(WinPtr { addr: h }), request[sent..sent + n], n.to_u32(), mut wrote, .None)
         if ok == 0 { fail std.sys.win_error_to_io(Kernel.last_error(), pipe) }
         sent += count_of(wrote)
     }
 
     let out = std.bytes.Bytes.new()
-    let buf: Vec<u8> = Vec.filled<u8>(CHUNK, 0)
+    let buf: Vec<u8> = Vec.filled<u8>(hemopod.wire.CHUNK, 0)
     let nap: u64 = 1
     loop {
         let waiting: Option<Count> = .Some(Count { value: 0 })
@@ -121,17 +97,17 @@ pub fn exchange(pipe: str, request: [u8], limit: Limit) -> std.bytes.Bytes
             if code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED { break }
             fail std.sys.win_error_to_io(code, pipe)
         }
-        check_time(start, limit)?
+        hemopod.wire.check_time(start, limit)?
         if count_of(waiting) == 0 {
             std.tasks.sleep(std.time.millis(nap.to_i64()))?
-            nap = if nap * 2 > MAX_NAP_MS { MAX_NAP_MS } else { nap * 2 }
+            nap = if nap * 2 > hemopod.wire.MAX_NAP_MS { hemopod.wire.MAX_NAP_MS } else { nap * 2 }
             continue
         }
         nap = 1
         let got: Option<Count> = .Some(Count { value: 0 })
         let ok = {
-            let window: [u8] = buf.slice_mut(0, CHUNK)
-            Kernel.read_file(.Some(WinPtr { addr: h }), mut window, CHUNK.to_u32(), mut got, .None)
+            let window: [u8] = buf.slice_mut(0, hemopod.wire.CHUNK)
+            Kernel.read_file(.Some(WinPtr { addr: h }), mut window, hemopod.wire.CHUNK.to_u32(), mut got, .None)
         }
         if ok == 0 {
             let code = Kernel.last_error()
@@ -139,7 +115,7 @@ pub fn exchange(pipe: str, request: [u8], limit: Limit) -> std.bytes.Bytes
             fail std.sys.win_error_to_io(code, pipe)
         }
         let n = count_of(got)
-        if out.len() + n > limit.bytes { fail TooLarge { max: limit.bytes } }
+        if out.len() + n > limit.bytes { fail hemopod.wire.TooLarge { max: limit.bytes } }
         out.push_bytes(buf[0..n])
     }
     out

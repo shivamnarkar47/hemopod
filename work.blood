@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host.read; hemopod.model (News, Job); std.sync.Channel; std.tasks
+// [INPUT]: depends on hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks
 // [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine
 // [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -134,12 +134,13 @@ pub fn meter_loop(news: std.sync.Channel<hemopod.model.News>, targets: std.sync.
 
 /// Reads this PC every `PC_MS`.
 pub fn pc_loop(news: std.sync.Channel<hemopod.model.News>, drive: str) needs { hemopod.host.Kernel, std.tasks.Tasks } {
-    let before = hemopod.host.read(drive)
+    let machine = hemopod.host.open(drive)
+    let before = hemopod.host.read(machine)
     let pause = PC_FIRST_MS
     loop {
         try { std.tasks.sleep(std.time.millis(pause))? } catch { std.tasks.Cancelled {} => return }
         pause = PC_MS
-        let pc = hemopod.host.read(drive)
+        let pc = hemopod.host.read(machine)
         if news.send(.Sampled { cpu: hemopod.host.cpu_share(before, pc), pc }).is_err() { return }
         before = pc
     }
@@ -165,8 +166,10 @@ priv fn arrived(turn: hemopod.desktop.Turn) -> bool needs { hemopod.docker.Engin
 }
 
 /// What Docker Desktop asks the user now, or "". A failed read is tried again at the next look.
-priv fn asked() -> str needs { hemopod.npipe.Kernel, std.tasks.Tasks, std.sys.Clock } {
-    let got: Result<str, hemopod.docker.Error> = provide { hemopod.docker.Engine.Pipe(hemopod.desktop.QUESTIONS.clone()) } { try hemopod.desktop.complaint() }
+/// Only the Windows start without a window leaves these questions to hemopod.
+priv fn asked() -> str needs { hemopod.npipe.Kernel, std.os.Libc, std.tasks.Tasks, std.sys.Clock } {
+    if !(std.os.target() is .Windows) { return "" }
+    let got: Result<str, hemopod.docker.Error> = provide { hemopod.docker.Engine.Live([hemopod.desktop.QUESTIONS.clone()]) } { try hemopod.desktop.complaint() }
     match got {
         .Ok(text) => text
         .Err(_) => ""
@@ -174,7 +177,7 @@ priv fn asked() -> str needs { hemopod.npipe.Kernel, std.tasks.Tasks, std.sys.Cl
 }
 
 priv fn turned(root: str, turn: hemopod.desktop.Turn) -> str
-    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, hemopod.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
+    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, std.os.Libc, hemopod.desktop.Shell, std.sys.Process, std.sys.Fs, std.tasks.Tasks, std.sys.Clock }
     fails { std.tasks.Cancelled }
 {
     let why = hemopod.desktop.launch(root, turn)
@@ -193,15 +196,15 @@ priv fn turned(root: str, turn: hemopod.desktop.Turn) -> str
 
 /// Starts the engine unless it already serves requests. Returns why it failed, or "".
 pub fn start_engine(root: str) -> str
-    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, hemopod.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
+    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, std.os.Libc, hemopod.desktop.Shell, std.sys.Process, std.sys.Fs, std.tasks.Tasks, std.sys.Clock }
 {
     if arrived(.On) { return "" }
     try { turned(root, .On)? } catch { std.tasks.Cancelled {} => "cancelled" }
 }
 
-/// Starts and stops the engine. `root` is the install folder of Docker Desktop.
+/// Starts and stops the engine. `root` is what `hemopod.desktop.launch` wants.
 pub fn turn_loop(news: std.sync.Channel<hemopod.model.News>, turns: std.sync.Channel<hemopod.desktop.Turn>, root: str)
-    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, hemopod.desktop.Shell, std.tasks.Tasks, std.sys.Clock }
+    needs { hemopod.docker.Engine, hemopod.npipe.Kernel, std.os.Libc, hemopod.desktop.Shell, std.sys.Process, std.sys.Fs, std.tasks.Tasks, std.sys.Clock }
 {
     loop {
         let turn = try { turns.recv()? } catch { std.sync.ChannelClosed {} => return }

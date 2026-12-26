@@ -1,5 +1,5 @@
-// [INPUT]: depends on kernel32 (GetSystemTimes, GlobalMemoryStatusEx, GetDiskFreeSpaceExW, GetActiveProcessorCount); std.sys.utf8_to_utf16_nul
-// [OUTPUT]: provides read(drive) -> Reading, cpu_share(before, after), extern service Kernel
+// [INPUT]: depends on kernel32 (GetSystemTimes, GlobalMemoryStatusEx, GetDiskFreeSpaceExW, GetActiveProcessorCount); std.sys.utf8_to_utf16_nul; on macOS libSystem (mach_host_self, host_statistics, host_statistics64, sysconf, statfs)
+// [OUTPUT]: provides open(drive) -> Machine, read(machine) -> Reading, cpu_share(before, after), NAME, extern service Kernel
 // [POS]: reads this PC's processor, memory and disk. work.blood samples it. It knows nothing of Docker.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.host
@@ -27,25 +27,91 @@ priv struct MemoryStatus {
     free_extended: u64
 }
 
+// ----------------------------------------------------------------------------
+// Mach and BSD ABI, 64-bit
+// ----------------------------------------------------------------------------
+
+/// host_cpu_load_info: ticks since the start, in 32 bits that run over.
+@derive(Copy)
+@repr(C)
+priv struct Ticks {
+    user: u32
+    system: u32
+    idle: u32
+    nice: u32
+}
+
+/// vm_statistics64 up to its first revision, 38 words. A newer kernel fills no more than asked.
+@repr(C)
+priv struct Pages {
+    free: u32
+    active: u32
+    inactive: u32
+    wired: u32
+    /// Counts of events, from zero_fill_count to purges.
+    events: [u64; 9]
+    purgeable: u32
+    speculative: u32
+    /// decompressions, compressions, swapins, swapouts.
+    traffic: [u64; 4]
+    compressor: u32
+    throttled: u32
+    external: u32
+    internal: u32
+    uncompressed: u64
+}
+
+/// struct statfs with 64-bit inodes, 2168 bytes. The names at its end are not read.
+@repr(C)
+priv struct Volume {
+    block: u32
+    io_size: i32
+    blocks: u64
+    free: u64
+    available: u64
+    rest: [u64; 267]
+}
+
+priv const HOST_CPU_LOAD_INFO: i32 = 3
+priv const HOST_VM_INFO64: i32 = 4
+priv const TICKS_WORDS: u32 = 4
+priv const PAGES_WORDS: u32 = 38
+priv const SC_PAGESIZE: i32 = 29
+priv const SC_NPROCESSORS_ONLN: i32 = 58
+priv const SC_PHYS_PAGES: i32 = 200
+
 priv const MEMORY_STATUS_BYTES: u32 = 64u32
 priv const ALL_GROUPS: u32 = 0xFFFFu32
 
-@target(os: "windows")
 pub shareable extern service Kernel {
-    priv fn system_times(mut idle: Option<Wide>, mut kernel: Option<Wide>, mut user: Option<Wide>) -> i32 = "GetSystemTimes";
-    priv fn memory_status(mut out: Option<MemoryStatus>) -> i32 = "GlobalMemoryStatusEx";
-    priv fn disk_space(@ptr path: [u16], mut free: Option<Wide>, mut total: Option<Wide>, mut all_free: Option<Wide>) -> i32 = "GetDiskFreeSpaceExW";
-    priv fn processors(group: u32) -> u32 = "GetActiveProcessorCount";
+    @target(os: "windows") priv fn system_times(mut idle: Option<Wide>, mut kernel: Option<Wide>, mut user: Option<Wide>) -> i32 = "GetSystemTimes";
+    @target(os: "windows") priv fn memory_status(mut out: Option<MemoryStatus>) -> i32 = "GlobalMemoryStatusEx";
+    @target(os: "windows") priv fn disk_space(@ptr path: [u16], mut free: Option<Wide>, mut total: Option<Wide>, mut all_free: Option<Wide>) -> i32 = "GetDiskFreeSpaceExW";
+    @target(os: "windows") priv fn processors(group: u32) -> u32 = "GetActiveProcessorCount";
+    @target(os: "macos") priv fn host_port() -> u32 = "mach_host_self";
+    @target(os: "macos") priv fn cpu_ticks(host: u32, flavor: i32, mut out: Ticks, mut words: u32) -> i32 = "host_statistics";
+    @target(os: "macos") priv fn vm_pages(host: u32, flavor: i32, mut out: Pages, mut words: u32) -> i32 = "host_statistics64";
+    @target(os: "macos") priv fn setting(name: i32) -> i64 = "sysconf";
+    @target(os: "macos") priv fn volume(@ptr path: [u8], mut out: Volume) -> i32 = "statfs";
 }
 
 // ----------------------------------------------------------------------------
 // One reading
 // ----------------------------------------------------------------------------
 
+/// What to call this computer in the window.
+pub const NAME: str = if std.os.target() is .MacOs { "This Mac" } else { "This PC" }
+
+/// What `read` needs to know, looked up once: every `mach_host_self` takes one more right to the port.
+pub struct Machine {
+    priv drive: str
+    priv port: u32
+}
+
 /// A value the system refuses to give stays 0.
 @derive(Copy, Eq, Show)
 pub struct Reading {
-    /// Time all processors spent idle, and in all, since the PC started. Unit: 100 ns.
+    /// Time all processors spent idle, and in all, since the start. Unit: 100 ns on Windows, a tick on macOS.
     pub idle: u64 = 0
     pub spent: u64 = 0
     pub cores: u64 = 0
@@ -62,8 +128,21 @@ priv fn value_of(w: Option<Wide>) -> u64 {
     }
 }
 
-/// Reads this PC now. `drive` is a root such as "C:\".
-pub fn read(drive: str) -> Reading needs { Kernel } {
+/// `drive` is a root such as "C:\\" or "/".
+pub fn open(drive: str) -> Machine needs { Kernel } {
+    if std.os.target() is .MacOs { return Machine { drive: drive.clone(), port: Kernel.host_port() } }
+    Machine { drive: drive.clone(), port: 0 }
+}
+
+/// Reads this computer now.
+pub fn read(m: Machine) -> Reading needs { Kernel } {
+    if std.os.target() is .Windows { return read_windows(m.drive) }
+    if std.os.target() is .MacOs { return read_mac(m) }
+    Reading {}
+}
+
+priv fn read_windows(drive: str) -> Reading needs { Kernel } {
+    if !(std.os.target() is .Windows) { return Reading {} }
     let out = Reading { cores: Kernel.processors(ALL_GROUPS).to_u64() }
 
     let idle: Option<Wide> = .Some(Wide { value: 0 })
@@ -91,6 +170,54 @@ pub fn read(drive: str) -> Reading needs { Kernel } {
     if Kernel.disk_space(wide.view_of(), mut free, mut total, mut all_free) != 0 {
         out.disk_free = value_of(all_free)
         out.disk_total = value_of(total)
+    }
+    out
+}
+
+/// A `sysconf` answer, or 0 when the system has none.
+priv fn setting_of(name: i32) -> u64 needs { Kernel } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let n = Kernel.setting(name)
+    if n > 0 { n.to_u64() } else { 0 }
+}
+
+/// Used memory as Activity Monitor counts it: app memory, wired memory and the compressor. File cache
+/// and purgeable pages are left out, because the system hands them over as soon as someone asks.
+priv fn used_pages(p: Pages) -> u64 {
+    let internal = p.internal.to_u64()
+    let purgeable = p.purgeable.to_u64()
+    let app = if internal > purgeable { internal - purgeable } else { 0 }
+    app + p.wired.to_u64() + p.compressor.to_u64()
+}
+
+priv fn read_mac(m: Machine) -> Reading needs { Kernel } {
+    if !(std.os.target() is .MacOs) { return Reading {} }
+    let out = Reading { cores: setting_of(SC_NPROCESSORS_ONLN) }
+
+    let ticks = Ticks { user: 0, system: 0, idle: 0, nice: 0 }
+    let words = TICKS_WORDS
+    if Kernel.cpu_ticks(m.port, HOST_CPU_LOAD_INFO, mut ticks, mut words) == 0 {
+        out.idle = ticks.idle.to_u64()
+        out.spent = ticks.user.to_u64() + ticks.system.to_u64() + ticks.nice.to_u64() + out.idle
+    }
+
+    let page = setting_of(SC_PAGESIZE)
+    let pages = Pages {
+        free: 0, active: 0, inactive: 0, wired: 0, events: [0; 9], purgeable: 0, speculative: 0
+        traffic: [0; 4], compressor: 0, throttled: 0, external: 0, internal: 0, uncompressed: 0
+    }
+    words = PAGES_WORDS
+    if Kernel.vm_pages(m.port, HOST_VM_INFO64, mut pages, mut words) == 0 {
+        out.memory_total = setting_of(SC_PHYS_PAGES) * page
+        out.memory_used = std.num.min(used_pages(pages) * page, out.memory_total)
+    }
+
+    // All volumes of an APFS container share its free space, so "/" speaks for the user's data too.
+    let volume = Volume { block: 0, io_size: 0, blocks: 0, free: 0, available: 0, rest: [0; 267] }
+    let path = std.bytes.of_str("${m.drive}\0")
+    if Kernel.volume(path.view_of(), mut volume) == 0 {
+        out.disk_free = volume.available * volume.block.to_u64()
+        out.disk_total = volume.blocks * volume.block.to_u64()
     }
     out
 }

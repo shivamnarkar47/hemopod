@@ -1,0 +1,95 @@
+// [INPUT]: depends on std.os (unix_connect_nonblocking, send, recv, close_quiet, Libc); hemopod.wire (Limit, check_time); std.sys.Clock; std.tasks.sleep
+// [OUTPUT]: provides exchange(path, request, limit) -> reply bytes over one unix socket connection
+// [POS]: transport leaf of hemopod on macOS and Linux, twin of npipe.blood. wire.blood calls it. It knows bytes, not HTTP or Docker.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.usock
+
+/// The errno means "not now" on a socket that never blocks.
+priv fn is_later(code: i32) -> bool {
+    code == std.os.EAGAIN || code == std.os.EINPROGRESS || code == std.os.EINTR
+}
+
+/// The next pause after one of `nap` ms.
+priv fn longer(nap: u64) -> u64 {
+    if nap * 2 > hemopod.wire.MAX_NAP_MS { hemopod.wire.MAX_NAP_MS } else { nap * 2 }
+}
+
+/// Connects to `path`, and waits while the server's queue is full. A socket file nobody listens on
+/// stays behind when an engine ends, so a refused connection reads as `NotFound`, like no file at all.
+priv fn connect(path: str, start: u64, limit: hemopod.wire.Limit) -> std.os.Fd
+    needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError, hemopod.wire.TimedOut, std.tasks.Cancelled }
+{
+    loop {
+        let code: i32 = try { return std.os.unix_connect_nonblocking(path)? } catch { std.os.Errno { code } => code }
+        if code == std.os.ECONNREFUSED { fail std.sys.io(.NotFound, path) }
+        if !is_later(code) { fail std.sys.io_of(code, path) }
+        hemopod.wire.check_time(start, limit)?
+        std.tasks.sleep(std.time.millis(hemopod.wire.MAX_NAP_MS.to_i64()))?
+    }
+}
+
+/// Bytes moved by one call, or `None` when the socket was not ready.
+priv fn moved(got: Result<u64, std.os.Errno>, path: str) -> Option<u64> fails { std.sys.IoError } {
+    match got {
+        .Ok(n) => .Some(n)
+        .Err(e) => {
+            if !is_later(e.code) { fail std.sys.io_of(e.code, path) }
+            .None
+        }
+    }
+}
+
+priv fn talk(fd: std.os.Fd, path: str, request: [u8], start: u64, limit: hemopod.wire.Limit) -> std.bytes.Bytes
+    needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError, hemopod.wire.TooLarge, hemopod.wire.TimedOut, std.tasks.Cancelled }
+{
+    let sent: u64 = 0
+    let nap: u64 = 1
+    while sent < request.len {
+        hemopod.wire.check_time(start, limit)?
+        let got: Result<u64, std.os.Errno> = try std.os.send(fd, request[sent..request.len])
+        if moved(got, path)? is .Some(n) {
+            sent += n
+            nap = 1
+            continue
+        }
+        std.tasks.sleep(std.time.millis(nap.to_i64()))?
+        nap = longer(nap)
+    }
+
+    let out = std.bytes.Bytes.new()
+    let buf: Vec<u8> = Vec.filled<u8>(hemopod.wire.CHUNK, 0)
+    nap = 1
+    loop {
+        hemopod.wire.check_time(start, limit)?
+        let got: Result<u64, std.os.Errno> = {
+            let window: [u8] = buf.slice_mut(0, hemopod.wire.CHUNK)
+            try std.os.recv(fd, mut window)
+        }
+        let .Some(n) = moved(got, path)? else {
+            std.tasks.sleep(std.time.millis(nap.to_i64()))?
+            nap = longer(nap)
+            continue
+        }
+        if n == 0 { break }
+        nap = 1
+        if out.len() + n > limit.bytes { fail hemopod.wire.TooLarge { max: limit.bytes } }
+        out.push_bytes(buf[0..n])
+    }
+    out
+}
+
+/// Sends `request` on a new connection to `path` and returns every byte up to the server's close.
+///
+/// The socket never blocks. A stalled server costs `limit.ms`, and cancelling the task's scope ends
+/// the wait within `MAX_NAP_MS`.
+pub fn exchange(path: str, request: [u8], limit: hemopod.wire.Limit) -> std.bytes.Bytes
+    needs { std.os.Libc, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError, hemopod.wire.TooLarge, hemopod.wire.TimedOut, std.tasks.Cancelled }
+{
+    let start = std.sys.Clock.now()
+    let fd = connect(path, start, limit)?
+    defer std.os.close_quiet(move fd)
+    talk(fd, path, request, start, limit)?
+}
