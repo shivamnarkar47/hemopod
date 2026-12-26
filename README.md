@@ -13,9 +13,15 @@
 - Starts and stops the Docker engine. On Windows this never opens Docker Desktop's window.
 - Can start the engine silently when you sign in to Windows. This is an option in the setup.
 
-"Start all" starts every stopped container of the project, one-time jobs included, and does not follow the start order of Compose.
+"Start all" follows the start order of Compose: it waits until a database is healthy or a migration has ended before it starts what needs them. One-time jobs that already ended well do not run again. "Stop all" goes the other way round. If you quit Hemopod while a project starts, the containers that still wait stay stopped.
 
-It does not delete containers, images or volumes.
+Click a port of a container to open it in the browser; the port of a database or a broker is copied as an address instead. Ctrl+F (Cmd+F on macOS) searches by name, project or image. "Copy all" copies the log, up to its last 500 lines.
+
+"Clean up Docker", on the Disk card, shows what images, volumes and build cache take up. It clears the build cache and deletes images that no container uses, after a question. It never forces a delete. Volumes are shown but not deleted.
+
+On Windows, Hemopod keeps watching after you close its window: its icon stays in the notification area, and it tells you when a container crashes, runs out of memory, keeps restarting or turns unhealthy. Containers that you stop yourself are not reported. Turn this off in the icon's menu, or choose Quit Hemopod there to end it.
+
+It does not delete containers or volumes.
 
 | Home | One container |
 | --- | --- |
@@ -28,14 +34,14 @@ Hemopod replaces Docker Desktop's window, not its engine. Docker Desktop stays i
 | | Docker Desktop's window | Hemopod |
 | --- | --- | --- |
 | Memory of the window, 34 containers running¹ | about 800 MB, 4 processes | about 145 MB, 1 process |
-| Memory once you close it | stays in the background until you quit Docker Desktop, which also stops the engine | none; the engine keeps running |
+| Memory once you close it | stays in the background until you quit Docker Desktop, which also stops the engine | about 40 MB on Windows while its icon keeps watching, none if you quit it or turn that off; none on macOS. The engine keeps running |
 | Built with | Electron | native code, drawn with Direct3D 12 (Metal on macOS) |
 | Start the engine at sign-in | yes, with its window processes | yes, with no window process (Windows only) |
 | Containers by Compose project | yes | yes |
 | Start, stop, restart, live log, CPU and memory | yes | yes |
 | CPU, memory and disk of the whole computer | no | yes |
 | Delete containers | yes | no |
-| Images, volumes and builds | yes | no |
+| Images, volumes and builds | yes | shows their size, deletes unused images and the build cache |
 | Terminal and files inside a container | yes | no |
 | Kubernetes, extensions, engine settings and updates | yes | no |
 | Systems | Windows, macOS, Linux | Windows, macOS (Apple silicon) |

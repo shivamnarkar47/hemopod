@@ -16,6 +16,7 @@ directory:
   mac/: Hemopod.app and its disk image for macOS (Info.plist, icon.swift, bundle.sh), the install of Blood on a runner, and the launch check (smoke.sh, window.swift)
   .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release; windows.yml does the same for Windows with setup.exe, then publishes the website
   win/: the install of Blood on a Windows runner (install-blood.ps1), and the check that the setup installs, opens and removes Hemopod (smoke.ps1; only on a runner)
+  tray/: the icon in the notification area in C (win.c), and its empty stand-in for macOS (mac.c)
   fake/: stand-in Docker engine and the end-to-end checks that use it
   docs/: screenshots of README.md and of the website, taken against the fake engine
   site/: the website, a package of its own; main.blood writes index.html from page.blood (words and structure) and html.blood (escaping, coloured code), html_tests.blood tests them, serve.mjs shows the result on this PC, publish.sh puts it on the branch gh-pages
@@ -50,6 +51,13 @@ members:
   wire.blood: one request over the local transport of the system; limits
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation
   usock.blood: the same over a unix socket, for macOS
+  tray.blood: the icon of tray/ for Blood; one instance per engine, menu, notifications
+  resident.blood: what goes on beside the window; icon, notifications, whether a closed window ends the program
+  menu.blood: lines of the icon's menu; pure
+  alerts.blood: which ends of containers are worth a notification, and its words; pure
+  events.blood: reads the engine's events every 2 s, or 4 s without a window
+  settings.blood: settings.json in %LOCALAPPDATA%\hemopod
+  alerts_tests.blood: crash, stop, loop, gathering and repeat tests
   probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID, all start|stop PROJECT, disk, and drop cache|image|volume with DOCKER_HOST set
   board_tests.blood: column, section height and tile place tests
   desktop_tests.blood: client places and refusal wording tests

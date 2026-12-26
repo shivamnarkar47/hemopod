@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.round (round_loop, crew_loop); hemopod.docker (places, Engine.Live); hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; ui.app.Runner; std.tasks.PoolTasks
-// [OUTPUT]: provides main: the window, or with `--start-engine` only a silent engine start for the login
+// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.round (round_loop, crew_loop); hemopod.docker (places, Engine.Live); hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; hemopod.resident (turn, hide, serve); hemopod.tray; hemopod.events.watch_loop; hemopod.settings.folder_on; ui.app.Runner; std.tasks.PoolTasks
+// [OUTPUT]: provides main: the window and the icon that outlives it, or with `--start-engine` only a silent engine start for the login
 // [POS]: entry of hemopod. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod
@@ -8,11 +8,26 @@ namespace hemopod
 const LOOK_MS: u64 = 100
 /// How often it draws while the splash runs: never slower than the screen.
 const SPLASH_MS: u64 = 4
+/// How often hemopod looks for news without a window.
+const REST_MS: u32 = 500
 const STARTING: u8 = 0
 const RUNNING: u8 = 1
 
+/// What the user did, from the window or from the icon's menu.
+fn obey(mut s: hemopod.model.State, move msg: hemopod.model.Msg, mut c: ui.Cmds<hemopod.model.Msg>) {
+    let asked = s.asking
+    let checked = s.clean.asking
+    if msg is .Find { c.focus(hemopod.home.find_id()) }
+    hemopod.model.update(mut s, msg)
+    if s.asking && !asked { c.focus(hemopod.view.cancel_id()) }
+    if s.clean.asking && !checked { c.focus(hemopod.cleanup_view.first_id(s.clean)) }
+}
+
 /// Runs the window until the user closes it. Returns the exit status: 2 when no window opened.
 fn window(
+    mut s: hemopod.model.State,
+    mut beside: hemopod.resident.Resident,
+    signs: std.sync.Channel<hemopod.events.Sign>,
     news: std.sync.Channel<hemopod.model.News>,
     poke: std.sync.Channel<u8>,
     watch: std.sync.Channel<str>,
@@ -22,10 +37,7 @@ fn window(
     calls: std.sync.Channel<hemopod.round.Call>,
     chores: std.sync.Channel<hemopod.disk.Chore>,
     trips: std.sync.Channel<str>,
-    local: bool,
-) -> u8 needs { ui.WindowHost, std.sys.Clock, hemopod.badge.Desk } {
-    // Someone who turned animations off in Windows goes straight to the page.
-    let s = hemopod.model.State { local, splash: if hemopod.badge.calm() { hemopod.model.SPLASH_S } else { 0.0 } }
+) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, hemopod.badge.Desk, hemopod.tray.Bar } {
     let r = ui.app.Runner.open<ui.app.Main, hemopod.model.Msg>()
     defer r.close()
     r.set_idle_wait_ms(LOOK_MS)
@@ -36,24 +48,27 @@ fn window(
     while r.next(mut s,
         { _s, mut sh => sh.window_with(ui.app.MAIN, "Hemopod", spec) },
         { _w, s, mut v => hemopod.view.draw(s, mut v) },
-        { mut s, move msg, mut c =>
-            let asked = s.asking
-            let checked = s.clean.asking
-            if msg is .Find { c.focus(hemopod.home.find_id()) }
-            hemopod.model.update(mut s, msg)
-            if s.asking && !asked { c.focus(hemopod.view.cancel_id()) }
-            if s.clean.asking && !checked { c.focus(hemopod.cleanup_view.first_id(s.clean)) }
-        }) {
+        { mut s, move msg, mut c => obey(mut s, move msg, mut c) }) {
         if phase == STARTING {
             if !r.is_open(ui.app.MAIN) { return 2 }
             phase = RUNNING
             let _ = hemopod.badge.put_on(hemopod.theme.GROUND)
+            hemopod.tray.open()
+            hemopod.tray.front(true)
         }
         let now = std.sys.Clock.now()
         let changed = hemopod.model.tick(mut s, (now - before).to_f32() / 1_000_000_000.0)
         before = now
         r.set_idle_wait_ms(if changed { SPLASH_MS } else { LOOK_MS })
         while move news.try_recv() is .Ok(found) { if hemopod.model.apply(mut s, move found) { changed = true } }
+        hemopod.resident.turn(mut beside, mut s, signs)
+        if beside.quit { return 0 }
+        for msg in move std.mem.take(mut beside.msgs) {
+            let _ = r.send(mut s, ui.app.MAIN, move msg, { mut s, move msg, mut c => obey(mut s, move msg, mut c) })
+            changed = true
+        }
+        if beside.wanted { hemopod.tray.front(true) }
+        beside.wanted = false
         if changed { r.invalidate(ui.app.MAIN) }
         for job in move std.mem.take(mut s.jobs) {
             if job is .Copy { text, said } {
@@ -68,6 +83,32 @@ fn window(
     0
 }
 
+/// Goes on without a window until the user wants it back or quits.
+fn rest(
+    mut s: hemopod.model.State,
+    mut beside: hemopod.resident.Resident,
+    signs: std.sync.Channel<hemopod.events.Sign>,
+    news: std.sync.Channel<hemopod.model.News>,
+    poke: std.sync.Channel<u8>,
+    watch: std.sync.Channel<str>,
+    deeds: std.sync.Channel<hemopod.work.Deed>,
+    targets: std.sync.Channel<Vec<str>>,
+    turns: std.sync.Channel<hemopod.desktop.Turn>,
+    calls: std.sync.Channel<hemopod.round.Call>,
+    chores: std.sync.Channel<hemopod.disk.Chore>,
+    trips: std.sync.Channel<str>,
+) needs { std.sys.Clock, std.sys.Fs, hemopod.tray.Bar } {
+    hemopod.resident.hide(mut beside, mut s)
+    while !beside.wanted && !beside.quit {
+        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, move job) }
+        hemopod.tray.wait(REST_MS)
+        while move news.try_recv() is .Ok(found) { let _ = hemopod.model.apply(mut s, move found) }
+        hemopod.resident.turn(mut beside, mut s, signs)
+        hemopod.resident.serve(mut beside, mut s)
+    }
+    hemopod.model.wake(mut s)
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let mac = std.os.target() is .MacOs
     let home = std.sys.Env.var("HOME") ?? ""
@@ -80,13 +121,19 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let local = places.all { p => usual.contains(p) }
     let drive = if mac { "/" } else { "${std.sys.Env.var("SystemDrive") ?? "C:"}\\" }
     let root = if mac { home.clone() } else { "${std.sys.Env.var("ProgramFiles") ?? r"C:\Program Files"}\\Docker\\Docker" }
-    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, std.os.Libc, hemopod.host.Kernel, hemopod.desktop.Shell, hemopod.badge.Desk, std.sys.Process = std.sys.SystemProcess, std.sys.Fs = std.sys.SystemFs, hemopod.docker.Engine.Live(move places) } {
+    let instance = hemopod.tray.name_for(places, usual)
+    let folder = hemopod.settings.folder_on(std.os.target(), std.sys.Env.var("LOCALAPPDATA") ?? "", home)
+    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, std.os.Libc, hemopod.host.Kernel, hemopod.desktop.Shell, hemopod.badge.Desk, hemopod.tray.Bar, std.sys.Process = std.sys.SystemProcess, std.sys.Fs = std.sys.SystemFs, hemopod.docker.Engine.Live(move places) } {
         if std.os.args().contains("--start-engine") {
             let why = hemopod.work.start_engine(root)
             if why.is_empty() { return 0 }
             std.sys.Stdio.eprintln("hemopod: ${why}")
             return 1
         }
+        // The Hemopod that already runs shows itself.
+        if !hemopod.tray.claim(instance) { return 0 }
+        let quiet = std.sync.Atomic.new(false)
+        let signs = std.sync.Channel.new<hemopod.events.Sign>(16)
         let news = std.sync.Channel.new<hemopod.model.News>(64)
         let poke = std.sync.Channel.new<u8>(1)
         let watch = std.sync.Channel.unbounded<str>()
@@ -98,14 +145,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         let chores = std.sync.Channel.unbounded<hemopod.disk.Chore>()
         let trips = std.sync.Channel.unbounded<str>()
         let code = scope {
-            let polls = fork { hemopod.work.poll_loop(news, poke) }
+            let polls = fork { hemopod.work.poll_loop(news, poke, quiet) }
             let logs = fork { hemopod.work.log_loop(news, watch) }
             // Three containers can start or stop at the same time.
             let act1 = fork { hemopod.work.act_loop(news, deeds) }
             let act2 = fork { hemopod.work.act_loop(news, deeds) }
             let act3 = fork { hemopod.work.act_loop(news, deeds) }
             let meters = fork { hemopod.work.meter_loop(news, targets) }
-            let pcs = fork { hemopod.work.pc_loop(news, drive) }
+            let pcs = fork { hemopod.work.pc_loop(news, drive, quiet) }
             let turner = fork { hemopod.work.turn_loop(news, turns, root) }
             // Projects have a crew of their own, so that a big one does not hold up a click on a single container.
             let rounds = fork { hemopod.round.round_loop(news, calls, steps) }
@@ -114,7 +161,19 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let crew3 = fork { hemopod.round.crew_loop(news, calls, steps) }
             let cleaner = fork { hemopod.work.clean_loop(news, chores) }
             let tripper = fork { hemopod.work.trip_loop(news, trips) }
-            let code = window(news, poke, watch, deeds, targets, turns, calls, chores, trips, local)
+            let ends = fork { hemopod.events.watch_loop(signs, quiet) }
+            // Someone who turned animations off in Windows goes straight to the page.
+            let s = hemopod.model.State { local, splash: if hemopod.badge.calm() { hemopod.model.SPLASH_S } else { 0.0 } }
+            let beside = hemopod.resident.open(folder)
+            let code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips)
+            while code == 0 && hemopod.resident.may_stay(beside) {
+                quiet.store(true, .Relaxed)
+                rest(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips)
+                quiet.store(false, .Relaxed)
+                if beside.quit { break }
+                code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips)
+            }
+            hemopod.tray.close()
             // Closed channels end the loops, and cancelling ends a request they still wait for.
             poke.close()
             watch.close()
@@ -126,6 +185,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             chores.close()
             trips.close()
             news.close()
+            signs.close()
             std.tasks.scope_token().cancel()
             std.tasks.Task.join_ok(move polls)
             std.tasks.Task.join_ok(move logs)
@@ -141,8 +201,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             std.tasks.Task.join_ok(move crew3)
             std.tasks.Task.join_ok(move cleaner)
             std.tasks.Task.join_ok(move tripper)
+            std.tasks.Task.join_ok(move ends)
             code
         }
+        std.sync.Channel.release(move signs)
         std.sync.Channel.release(move news)
         std.sync.Channel.release(move poke)
         std.sync.Channel.release(move watch)

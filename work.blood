@@ -6,6 +6,8 @@ namespace hemopod.work
 
 /// Time between two reads of the container list.
 priv const POLL_NS: u64 = 2_000_000_000
+/// The same without a window. What events.blood sees makes for a read at once.
+priv const QUIET_POLL_NS: u64 = 10_000_000_000
 /// Time between two reads of the open log.
 priv const LOG_NS: u64 = 1_000_000_000
 
@@ -42,15 +44,15 @@ pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds:
     }
 }
 
-/// Reads the list now, on every poke, and every `POLL_NS`.
-pub fn poll_loop(news: std.sync.Channel<hemopod.model.News>, poke: std.sync.Channel<u8>) needs { hemopod.docker.Engine } {
+/// Reads the list now, on every poke, and every `POLL_NS`, or every `QUIET_POLL_NS` while `quiet`.
+pub fn poll_loop(news: std.sync.Channel<hemopod.model.News>, poke: std.sync.Channel<u8>, quiet: std.sync.Atomic<bool>) needs { hemopod.docker.Engine } {
     loop {
         let found: hemopod.model.News = try { .Listed(hemopod.docker.list()?) } catch {
             hemopod.docker.Error.Offline => .ListFailed { why: hemopod.docker.Error.Offline.words(), offline: true }
             e => .ListFailed { why: e.words(), offline: false }
         }
         if news.send(move found).is_err() { return }
-        if poke.recv_timeout(POLL_NS) is .Err(.Closed) { return }
+        if poke.recv_timeout(if quiet.load(.Relaxed) { QUIET_POLL_NS } else { POLL_NS }) is .Err(.Closed) { return }
     }
 }
 
@@ -150,14 +152,19 @@ pub fn meter_loop(news: std.sync.Channel<hemopod.model.News>, targets: std.sync.
     }
 }
 
-/// Reads this PC every `PC_MS`.
-pub fn pc_loop(news: std.sync.Channel<hemopod.model.News>, drive: str) needs { hemopod.host.Kernel, std.tasks.Tasks } {
+/// Reads this PC every `PC_MS`, but not while `quiet`.
+pub fn pc_loop(news: std.sync.Channel<hemopod.model.News>, drive: str, quiet: std.sync.Atomic<bool>) needs { hemopod.host.Kernel, std.tasks.Tasks } {
     let machine = hemopod.host.open(drive)
     let before = hemopod.host.read(machine)
     let pause = PC_FIRST_MS
     loop {
         try { std.tasks.sleep(std.time.millis(pause))? } catch { std.tasks.Cancelled {} => return }
         pause = PC_MS
+        if quiet.load(.Relaxed) {
+            // The first figure afterwards must not cover the time without a window.
+            before = hemopod.host.read(machine)
+            continue
+        }
         let pc = hemopod.host.read(machine)
         if news.send(.Sampled { cpu: hemopod.host.cpu_share(before, pc), pc }).is_err() { return }
         before = pc

@@ -1,0 +1,65 @@
+// [INPUT]: depends on hemopod.alerts; hemopod.events; hemopod.menu; hemopod.tray (code_of, order_of)
+// [OUTPUT]: provides tests of what is told and what is not, of event decoding and of the order numbers
+// [POS]: test sibling of alerts.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.alerts_tests
+
+priv fn ev(id: str, what: hemopod.events.What, at: u64) -> hemopod.events.Event {
+    hemopod.events.Event { id: id.clone(), name: "shop-${id}", project: "shop", attended: false, what, at }
+}
+
+/// The title of the notification that `all` leads to, or "".
+priv fn told(mut w: hemopod.alerts.Watch, all: Vec<hemopod.events.Event>, now: u64) -> str {
+    let _ = hemopod.alerts.take(mut w, .Seen(all.clone()), now)
+    match hemopod.alerts.take(mut w, .Seen([]), now + 3_000) { .Some(n) => n.title.clone(), .None => "" }
+}
+
+test "a crash is told once" {
+    let w = hemopod.alerts.new()
+    assert told(mut w, [ev("a", .Died(3), 100)], 0) == "shop-a crashed"
+    assert told(mut w, [ev("a", .Died(3), 200)], 100_000) == ""
+}
+
+test "an end somebody asked for is not told" {
+    let w = hemopod.alerts.new()
+    assert told(mut w, [ev("a", .Signalled(15), 100), ev("a", .Signalled(9), 110), ev("a", .Stopped, 110), ev("a", .Died(137), 110)], 0) == ""
+    assert told(mut w, [ev("b", .Signalled(9), 120), ev("b", .Died(137), 120), ev("c", .Died(0), 120)], 10_000) == ""
+}
+
+test "a reload signal does not explain a crash" {
+    let w = hemopod.alerts.new()
+    assert told(mut w, [ev("a", .Signalled(1), 100), ev("a", .Died(1), 105)], 0) == "shop-a crashed"
+}
+
+test "memory, health and loops have their own words" {
+    let w = hemopod.alerts.new()
+    assert told(mut w, [ev("a", .Starved, 100), ev("a", .Died(137), 100)], 0) == "shop-a ran out of memory"
+    assert told(mut w, [ev("b", .Sick, 100)], 10_000) == "shop-b is unhealthy"
+    assert told(mut w, [ev("c", .Died(5), 100), ev("c", .Died(5), 101), ev("c", .Died(5), 103)], 20_000) == "shop-c keeps restarting"
+}
+
+test "several faults make one notification, and an engine that goes away none" {
+    let w = hemopod.alerts.new()
+    assert told(mut w, [ev("a", .Died(1), 100), ev("b", .Died(1), 100), ev("c", .Died(1), 101)], 0) == "3 containers of shop crashed"
+    let v = hemopod.alerts.new()
+    let _ = hemopod.alerts.take(mut v, .Seen([ev("a", .Died(1), 100)]), 0)
+    let _ = hemopod.alerts.take(mut v, .Gone, 1_000)
+    assert told(mut v, [], 9_000) == ""
+}
+
+test "events decode, and the date of a reply counts seconds" {
+    let got = hemopod.events.decode("{\"Action\":\"die\",\"Actor\":{\"ID\":\"x\",\"Attributes\":{\"name\":\"web\",\"exitCode\":\"3\"}},\"time\":7}\n")?
+    assert got.len() == 1
+    assert got[0].what == hemopod.events.What.Died(3)
+    assert got[0].name == "web"
+    assert hemopod.events.seconds_of("Thu, 01 Jan 2026 00:00:00 GMT") == .Some(1_767_225_600u64)
+    assert hemopod.events.seconds_of("nonsense") is .None
+}
+
+test "menu orders survive the way through C" {
+    let all: Vec<hemopod.menu.Order> = [.Nothing, .Show, .Box(9), .Keep, .Quit]
+    for o in all {
+        let (code, key) = hemopod.tray.code_of(o)
+        assert hemopod.tray.order_of(code, key) == o
+    }
+}

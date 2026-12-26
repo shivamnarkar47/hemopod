@@ -1,0 +1,100 @@
+// [INPUT]: depends on hemopod.model (State, Msg, key_of, running); hemopod.alerts (Watch, ails)
+// [OUTPUT]: provides Order, Look, Item, items(state, watch, keep), tip(state, watch), needs_window(order), msgs(order)
+// [POS]: what the menu of the tray icon says, and which of the model's messages each line sends. Pure, no I/O. resident.blood hands it to tray.blood.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.menu
+
+/// Containers with a fault that the menu lists at most.
+priv const FAULTS: u64 = 8
+
+/// What the user chose. tray.blood turns it into a number for tray/tray.h and back.
+@derive(Copy, Eq)
+pub enum Order {
+    /// A line that only says something, or that opens a submenu.
+    Nothing
+    /// Opens the window as it is.
+    Show
+    /// Opens the page of a container.
+    Box(u64)
+    Do { act: hemopod.docker.Act, whom: hemopod.model.Whom }
+    Engine(hemopod.desktop.Turn)
+    /// Turns "keep watching" on or off.
+    Keep
+    Quit
+}
+
+@derive(Copy, Eq, Show)
+pub enum Look { Plain, Grey, Checked, Line, Main }
+
+@derive(Eq)
+pub struct Item {
+    pub label: str
+    pub order: Order
+    pub look: Look = .Plain
+    /// It belongs in the submenu of the last item before it that does not.
+    pub inner: bool = false
+}
+
+priv fn line() -> Item { Item { label: "", order: .Nothing, look: .Line } }
+
+/// Places in `State.rows` of the containers with a fault.
+priv fn faulty(s: hemopod.model.State, w: hemopod.alerts.Watch) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.rows.len() { if !hemopod.alerts.ails(w, s.rows[i]).is_empty() { out.push(i) } }
+    out
+}
+
+/// The state of everything in one line.
+priv fn sum(s: hemopod.model.State, w: hemopod.alerts.Watch) -> str {
+    if s.turning is .Some(turn) { return if turn == .On { "The Docker engine is starting" } else { "The Docker engine is stopping" } }
+    if !s.loaded { return if s.trouble.is_empty() { "Connecting to the Docker engine" } else { s.trouble.clone() } }
+    let bad = faulty(s, w).len()
+    let up = "${hemopod.model.running(s)} running"
+    if bad == 0 { up } else { "${up}, ${bad} ${if bad == 1 { "needs" } else { "need" }} attention" }
+}
+
+/// What the icon says under the pointer.
+pub fn tip(s: hemopod.model.State, w: hemopod.alerts.Watch) -> str { "Hemopod: ${sum(s, w)}" }
+
+/// The whole menu, from top to bottom.
+pub fn items(s: hemopod.model.State, w: hemopod.alerts.Watch, keep: bool) -> Vec<Item> {
+    let out: Vec<Item> = [Item { label: "Open Hemopod", order: .Show, look: .Main }, line(), Item { label: sum(s, w), order: .Nothing, look: .Grey }]
+    let bad = faulty(s, w)
+    for n in 0..std.num.min(bad.len(), FAULTS) {
+        let c = s.rows[bad[n]].clone()
+        out.push(Item { label: "${c.name}: ${hemopod.alerts.ails(w, c)}", order: .Box(hemopod.model.key_of(c.id)) })
+    }
+    if bad.len() > FAULTS { out.push(Item { label: "${bad.len() - FAULTS} more in the window", order: .Show }) }
+    out.push(line())
+    out.push(Item { label: "Keep watching after I close the window", order: .Keep, look: if keep { .Checked } else { .Plain } })
+    out.push(line())
+    out.push(Item { label: "Quit Hemopod", order: .Quit })
+    out
+}
+
+/// True for what the window has to show: a page, or the question before a stop.
+pub fn needs_window(o: Order) -> bool {
+    match o {
+        .Show => true
+        .Box(_) => true
+        .Do { act, .. } => act != .Start
+        .Engine(turn) => turn == .Off
+        .Nothing => false
+        .Keep => false
+        .Quit => false
+    }
+}
+
+/// The messages that carry out `o`, as if the user had clicked in the window.
+pub fn msgs(o: Order) -> Vec<hemopod.model.Msg> {
+    match o {
+        .Box(key) => [.Cancel, .Open(key)]
+        // A question that is still up would keep the new one away.
+        .Do { act, whom } => if act == .Start { [.Do { act, whom }] } else { [.Cancel, .Do { act, whom }] }
+        .Engine(turn) => if turn == .On { [.Engine(turn)] } else { [.Cancel, .Engine(turn)] }
+        .Nothing => []
+        .Show => []
+        .Keep => []
+        .Quit => []
+    }
+}

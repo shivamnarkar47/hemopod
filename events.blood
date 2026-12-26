@@ -1,0 +1,200 @@
+// [INPUT]: depends on hemopod.docker (Engine, reply_of, SHORT_LIMIT); std.json; std.sys.Clock; std.tasks
+// [OUTPUT]: provides What, Event, Sign, seconds_of(date), decode(body), between(from, to), engine_now(), watch_loop(signs, quiet)
+// [POS]: reads what the engine reports about the ends and the health of containers. main.blood forks the loop, and alerts.blood judges what it finds.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.events
+
+/// Time between two reads, with the window open and without. The engine keeps only its last 256 events of
+/// every kind, and each health check makes three of them, so a longer wait could miss one on a busy engine.
+priv const LOOK_MS: i64 = 2_000
+priv const QUIET_LOOK_MS: i64 = 4_000
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub enum What {
+    /// The main process ended with this exit code.
+    Died(i64)
+    /// Someone sent this signal through Docker.
+    Signalled(u64)
+    /// Docker finished a stop. It comes right before the Died it caused.
+    Stopped
+    /// The kernel ended a process of it for lack of memory. It comes before the Died.
+    Starved
+    /// The health check gave up.
+    Sick
+}
+
+pub struct Event {
+    pub id: str
+    pub name: str
+    /// The Compose project, or "standalone".
+    pub project: str
+    /// `docker compose run` started it, so someone sits in front of it.
+    pub attended: bool
+    pub what: What
+    /// Engine time in seconds.
+    pub at: u64
+}
+
+/// What the loop sends.
+pub enum Sign {
+    /// The engine answered, and this happened since the last answer. Often nothing.
+    Seen(Vec<Event>)
+    /// The engine is off.
+    Gone
+}
+
+@derive(std.Json)
+priv struct WireActor {
+    @std.Json(rename: "ID") id: str = ""
+    @std.Json(rename: "Attributes") attributes: Option<Map<str, str>>
+}
+
+@derive(std.Json)
+priv struct WireEvent {
+    @std.Json(rename: "Action") action: str = ""
+    @std.Json(rename: "Actor") actor: WireActor
+    time: u64 = 0
+}
+
+// ----------------------------------------------------------------------------
+// Decoding
+// ----------------------------------------------------------------------------
+
+priv const MONTHS: str = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+/// Days from 1970-01-01 to a date of the Gregorian calendar after it. `month` counts from 1.
+priv fn days_to(year: u64, month: u64, day: u64) -> u64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = if month <= 2 { month + 9 } else { month - 3 }
+    y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468
+}
+
+/// The Date header of an HTTP reply, such as "Sat, 26 Dec 2026 16:37:36 GMT", in seconds since 1970.
+pub fn seconds_of(date: str) -> Option<u64> {
+    let words = date.split(" ")
+    if words.len() != 6 || words[2].len() != 3 { return .None }
+    let clock = words[4].split(":")
+    let at = MONTHS.find(words[2]) ?? 1
+    let day = std.num.parse_u64(words[1]) ?? 0
+    let year = std.num.parse_u64(words[3]) ?? 0
+    if clock.len() != 3 || at % 3 != 0 || day == 0 || day > 31 || year < 1971 || year > 9999 { return .None }
+    let h = std.num.parse_u64(clock[0]) ?? 99
+    let m = std.num.parse_u64(clock[1]) ?? 99
+    let s = std.num.parse_u64(clock[2]) ?? 99
+    if h > 23 || m > 59 || s > 60 { return .None }
+    .Some(days_to(year, at / 3 + 1, day) * 86_400 + h * 3600 + m * 60 + s)
+}
+
+priv fn what_of(action: str, about: Map<str, str>) -> Option<What> {
+    if action == "die" { return .Some(.Died(std.num.parse_i64(about.lookup("exitCode") ?? "") ?? 0)) }
+    if action == "kill" { return .Some(.Signalled(std.num.parse_u64(about.lookup("signal") ?? "") ?? 9)) }
+    if action == "stop" { return .Some(.Stopped) }
+    if action == "oom" { return .Some(.Starved) }
+    if action == "health_status: unhealthy" { return .Some(.Sick) }
+    .None
+}
+
+/// One JSON object a line, oldest first. Kinds hemopod does not know are left out.
+pub fn decode(body: str) -> Vec<Event> from {} fails { hemopod.docker.Error } {
+    let all: Vec<Event> = []
+    for line in body.lines() {
+        if line.trim().is_empty() { continue }
+        let w = try { std.json.decode<WireEvent>(line)? } catch {
+            std.json.Bad { field, expected, found, .. } => fail .Reply("event: field ${field ?? "?"} wants ${expected}, found ${found}")
+        }
+        let about = w.actor.attributes.clone() ?? Map.new<str, str>()
+        let .Some(what) = what_of(w.action, about) else { continue }
+        all.push(Event {
+            id: w.actor.id.clone(), name: about.lookup("name") ?? w.actor.id.clone()
+            project: about.lookup("com.docker.compose.project") ?? "standalone"
+            attended: (about.lookup("com.docker.compose.oneoff") ?? "") == "True", what, at: w.time
+        })
+    }
+    all
+}
+
+// ----------------------------------------------------------------------------
+// Requests
+// ----------------------------------------------------------------------------
+
+/// {"type":["container"],"event":["die","kill","stop","oom","health_status"]}
+priv const FILTERS: str = "%7B%22type%22%3A%5B%22container%22%5D%2C%22event%22%3A%5B%22die%22%2C%22kill%22%2C%22stop%22%2C%22oom%22%2C%22health_status%22%5D%7D"
+priv const LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 8_388_608, ms: 10_000 }
+
+/// What happened, and the engine's clock when it answered.
+pub struct Answer {
+    pub events: Vec<Event>
+    pub now: Option<u64>
+}
+
+/// Everything from second `from` up to, and without, second `to` of the engine's clock. `to` must have passed:
+/// for a time to come the engine keeps the connection open until then.
+pub fn between(from: u64, to: u64) -> Answer from {} needs { hemopod.docker.Engine } fails { hemopod.docker.Error } requires to > from {
+    let reply = hemopod.docker.reply_of(hemopod.docker.Engine.call("GET", "/events?since=${from}&until=${to - 1}.999999999&filters=${FILTERS}", "", LIMIT)?)?
+    let now = seconds_of(reply.date)
+    Answer { events: decode(reply.body.into_str_lossy())?, now }
+}
+
+/// The engine's clock, or `.None` when its reply has no date.
+pub fn engine_now() -> Option<u64> needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
+    seconds_of(hemopod.docker.reply_of(hemopod.docker.Engine.call("GET", "/_ping", "", hemopod.docker.SHORT_LIMIT)?)?.date)
+}
+
+// ----------------------------------------------------------------------------
+// Loop
+// ----------------------------------------------------------------------------
+
+/// How far this loop has read, in seconds of the engine's clock. That clock may differ from the one of this
+/// PC, so it is taken from the replies and carried on with the time that passed here.
+priv struct Place {
+    from: Option<u64>
+    clock: u64
+    /// `std.sys.Clock.now` when `clock` was read.
+    here: u64
+}
+
+priv fn read_on(mut p: Place) -> Vec<Event> from {} needs { hemopod.docker.Engine, std.sys.Clock } fails { hemopod.docker.Error } {
+    let here = std.sys.Clock.now()
+    let .Some(from) = p.from else {
+        // What was already so when hemopod or the engine started is no news.
+        let now = engine_now()?
+        p.from = now
+        p.clock = now ?? 0
+        p.here = here
+        return []
+    }
+    let to = p.clock + (here - p.here) / 1_000_000_000
+    if to <= from { return [] }
+    let got = between(from, to)?
+    p.from = .Some(to)
+    if got.now is .Some(now) {
+        p.clock = now
+        p.here = std.sys.Clock.now()
+        // Someone set the engine's clock back.
+        if now + 60 < to { p.from = .Some(now) }
+    }
+    got.events
+}
+
+/// Reads on every `LOOK_MS`, or every `QUIET_LOOK_MS` while `quiet`.
+pub fn watch_loop(signs: std.sync.Channel<Sign>, quiet: std.sync.Atomic<bool>) needs { hemopod.docker.Engine, std.sys.Clock, std.tasks.Tasks } {
+    let place = Place { from: .None, clock: 0, here: 0 }
+    loop {
+        let found: Option<Sign> = try { .Some(.Seen(read_on(mut place)?)) } catch {
+            hemopod.docker.Error.Cancelled => return
+            hemopod.docker.Error.Offline => {
+                place.from = .None
+                .Some(.Gone)
+            }
+            // The next read asks for the same time again.
+            _ => .None
+        }
+        if move found is .Some(sign) { if signs.send(move sign).is_err() { return } }
+        let pause = if quiet.load(.Relaxed) { QUIET_LOOK_MS } else { LOOK_MS }
+        try { std.tasks.sleep(std.time.millis(pause))? } catch { std.tasks.Cancelled {} => return }
+    }
+}

@@ -77,7 +77,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
     let trips = std.sync.Channel.unbounded<str>()
     let steps = std.sync.Channel.unbounded<hemopod.round.Step>()
     scope {
-        let polls = fork { hemopod.work.poll_loop(news, poke) }
+        let polls = fork { hemopod.work.poll_loop(news, poke, std.sync.Atomic.new(false)) }
         let acts = fork { hemopod.work.act_loop(news, deeds) }
         let rounds = fork { hemopod.round.round_loop(news, calls, steps) }
         let crew1 = fork { hemopod.round.crew_loop(news, calls, steps) }

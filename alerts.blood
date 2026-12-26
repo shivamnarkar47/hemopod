@@ -1,0 +1,222 @@
+// [INPUT]: depends on hemopod.events (Sign, Event, What); hemopod.docker.Container; hemopod.words.short_name; hemopod.model.key_of
+// [OUTPUT]: provides Watch, new(), Why, Note, take(watch, sign, now), ails(watch, container)
+// [POS]: decides which ends of containers are worth a notification, and its words. Pure, no I/O. resident.blood calls it.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.alerts
+
+// What a real engine reports (Docker 28.0.4, recorded on 2026-12-26):
+//   exit 3 by itself        die 3
+//   over its memory limit   oom, die 137
+//   docker stop             kill 15, [kill 9 after the grace period], stop, die 0, 1, 137 or 143
+//   docker kill, rm --force kill 9, die 137
+//   docker restart          as stop, then start, restart
+//   docker kill -s HUP      kill 1, and it runs on
+//   restart policy          die 5, start, die 5, start, with growing pauses
+//   the engine stops        as docker stop, for every container
+//   the engine starts       no die for what ended while it was off
+// So an end that someone asked for follows a kill or a stop, whoever asked, and a crash follows neither.
+
+/// How long a kill, a stop or a lack of memory explains the end that follows, in engine seconds.
+priv const EXPLAINS_S: u64 = 30
+/// This many ends within this time are a loop.
+priv const LOOP_ENDS: u64 = 3
+priv const LOOP_S: u64 = 60
+/// Faults wait this long for others, so that one notification tells them all.
+priv const GATHER_MS: u64 = 2_500
+/// A container that was in a notification is not in another one for this long.
+priv const REPEAT_MS: u64 = 600_000
+/// Exit code after Ctrl+C at the container's own terminal: its user is looking.
+priv const INTERRUPTED: i64 = 130
+/// Containers a notification names.
+priv const NAMED: u64 = 3
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+/// Ordered from mild to grave.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    Sick
+    Crashed(i64)
+    Starved
+    Looping(i64)
+}
+
+priv struct Fault {
+    id: str
+    name: str
+    project: str
+    why: Why
+}
+
+/// Something about one container at one time.
+priv struct Mark {
+    who: str
+    at: u64
+}
+
+pub struct Watch {
+    /// By container id, in engine seconds.
+    priv asked: Vec<Mark> = []
+    priv starved: Vec<Mark> = []
+    priv ends: Vec<Mark> = []
+    /// By name, because a recreated container has another id, in ms of this PC.
+    priv told: Vec<Mark> = []
+    /// Faults no notification has told yet, and since when the first of them waits.
+    priv waiting: Vec<Fault> = []
+    priv since: u64 = 0
+    /// Ids of containers that crashed and were not asked to end since.
+    priv crashed: Vec<str> = []
+}
+
+/// Nothing seen yet.
+pub fn new() -> Watch { Watch {} }
+
+/// A notification. `key` is the `key_of` of the container it is about, or 0 when it is about several.
+@derive(Eq)
+pub struct Note {
+    pub title: str
+    pub text: str
+    pub key: u64
+}
+
+// ----------------------------------------------------------------------------
+// Rules
+// ----------------------------------------------------------------------------
+
+/// Signals that programs take as a message and not as an end: HUP, USR1, USR2, WINCH. Where one of them
+/// is the stop signal of an image, the stop event still explains the end.
+priv fn ends(signal: u64) -> bool { signal != 1 && signal != 10 && signal != 12 && signal != 28 }
+
+priv fn has(marks: Vec<Mark>, who: str) -> bool {
+    for m in marks { if m.who == who { return true } }
+    false
+}
+
+priv fn grade(w: Why) -> u64 {
+    match w { .Sick => 0, .Crashed(_) => 1, .Starved => 2, .Looping(_) => 3 }
+}
+
+priv fn add(mut w: Watch, e: hemopod.events.Event, why: Why, now: u64) {
+    if has(w.told, e.name) { return }
+    for i in 0..w.waiting.len() {
+        if w.waiting[i].name != e.name { continue }
+        if grade(why) >= grade(w.waiting[i].why) { w.waiting[i].why = why }
+        return
+    }
+    if w.waiting.len() == 0 { w.since = now }
+    w.waiting.push(Fault { id: e.id.clone(), name: e.name.clone(), project: e.project.clone(), why })
+}
+
+priv fn died(mut w: Watch, e: hemopod.events.Event, code: i64, now: u64) {
+    let asked = has(w.asked, e.id)
+    let starved = has(w.starved, e.id)
+    w.asked.retain { m => m.who != e.id }
+    w.starved.retain { m => m.who != e.id }
+    w.crashed.retain { id => id != e.id }
+    if asked {
+        w.ends.retain { m => m.who != e.id }
+        return
+    }
+    if e.attended || code == INTERRUPTED { return }
+    w.ends.push(Mark { who: e.id.clone(), at: e.at })
+    let n: u64 = 0
+    for m in w.ends { if m.who == e.id { n += 1 } }
+    if code != 0 { w.crashed.push(e.id.clone()) }
+    if n >= LOOP_ENDS { add(mut w, e, .Looping(code), now) }
+    else if starved { add(mut w, e, .Starved, now) }
+    else if code != 0 { add(mut w, e, .Crashed(code), now) }
+}
+
+priv fn learn(mut w: Watch, e: hemopod.events.Event, now: u64) {
+    w.asked.retain { m => m.at + EXPLAINS_S >= e.at }
+    w.starved.retain { m => m.at + EXPLAINS_S >= e.at }
+    w.ends.retain { m => m.at + LOOP_S >= e.at }
+    match e.what {
+        .Signalled(signal) => { if ends(signal) { w.asked.push(Mark { who: e.id.clone(), at: e.at }) } }
+        .Stopped => w.asked.push(Mark { who: e.id.clone(), at: e.at })
+        .Starved => w.starved.push(Mark { who: e.id.clone(), at: e.at })
+        .Sick => add(mut w, e, .Sick, now)
+        .Died(code) => died(mut w, e, code, now)
+    }
+}
+
+/// Takes in what the engine reported. `now` is in ms, from any fixed point. Returns the notification that is due.
+///
+/// A fault is told only after a later answer of the engine, so that nothing is told about an engine that goes away.
+pub fn take(mut w: Watch, sign: hemopod.events.Sign, now: u64) -> Option<Note> {
+    match sign {
+        .Gone => {
+            w.asked = []
+            w.starved = []
+            w.ends = []
+            w.waiting = []
+            w.crashed = []
+            .None
+        }
+        .Seen(events) => {
+            w.told.retain { m => m.at + REPEAT_MS > now }
+            let due = w.waiting.len() > 0 && now >= w.since + GATHER_MS
+            for e in events { learn(mut w, e, now) }
+            if !due { return .None }
+            let note = words(w.waiting)
+            for f in w.waiting { w.told.push(Mark { who: f.name.clone(), at: now }) }
+            w.waiting = []
+            .Some(note)
+        }
+    }
+}
+
+/// What is wrong with `c` now, in a word or two, or "".
+pub fn ails(w: Watch, c: hemopod.docker.Container) -> str {
+    if c.state == "restarting" { return "restarting" }
+    if c.state == "dead" { return "dead" }
+    if c.state == "running" && c.status.contains("(unhealthy)") { return "unhealthy" }
+    if c.state == "exited" && w.crashed.contains(c.id) { return "crashed" }
+    ""
+}
+
+// ----------------------------------------------------------------------------
+// Words
+// ----------------------------------------------------------------------------
+
+priv fn brief(why: Why) -> str {
+    match why {
+        .Sick => "unhealthy"
+        .Crashed(code) => "exit code ${code}"
+        .Starved => "out of memory"
+        .Looping(_) => "keeps restarting"
+    }
+}
+
+priv fn alone(f: Fault) -> Note {
+    let (title, text) = match f.why {
+        .Sick => ("${f.name} is unhealthy", "It runs, but its health check fails.")
+        .Crashed(code) => ("${f.name} crashed", "It ended by itself with exit code ${code}.")
+        .Starved => ("${f.name} ran out of memory", "The system ended it at its memory limit.")
+        .Looping(code) => ("${f.name} keeps restarting", "It ended at least ${LOOP_ENDS} times within a minute, last with exit code ${code}.")
+    }
+    Note { title, text: "${text} Click to see its log.", key: hemopod.model.key_of(f.id) }
+}
+
+/// `faults` has at least one.
+priv fn words(faults: Vec<Fault>) -> Note {
+    if faults.len() == 1 { return alone(faults[0]) }
+    let project = faults[0].project.clone()
+    let one = true
+    let down = true
+    for f in faults {
+        if f.project != project { one = false }
+        if !(f.why is .Crashed(_) || f.why is .Starved) { down = false }
+    }
+    let inside = one && project != "standalone"
+    let names: Vec<str> = []
+    for i in 0..std.num.min(faults.len(), NAMED) {
+        let name = if inside { hemopod.words.short_name(faults[i].name, project) } else { faults[i].name.clone() }
+        names.push("${name} (${brief(faults[i].why)})")
+    }
+    let rest = if faults.len() > NAMED { " and ${faults.len() - NAMED} more" } else { "" }
+    let whose = if inside { " of ${project}" } else { "" }
+    Note { title: "${faults.len()} containers${whose} ${if down { "crashed" } else { "need attention" }}", text: "${std.text.join(names, ", ")}${rest}", key: 0 }
+}
