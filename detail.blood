@@ -74,7 +74,8 @@ priv fn rail(s: hemopod.model.State, h: f32, k: hemopod.theme.Look, mut v: ui.Vi
 // The container
 // ----------------------------------------------------------------------------
 
-priv fn head(s: hemopod.model.State, c: hemopod.docker.Container, with_back: bool, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+/// `c` is the container in row `i`.
+priv fn head(s: hemopod.model.State, c: hemopod.docker.Container, i: u64, with_back: bool, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center, gap: 8.0 }) { mut v =>
         if with_back { hemopod.parts.button(mut v, "back", "‹  All containers", .Plain, true, .Close) }
         v.col("who", ui.Box { gap: 3.0 }) { mut v =>
@@ -85,12 +86,13 @@ priv fn head(s: hemopod.model.State, c: hemopod.docker.Container, with_back: boo
             }
             v.text("status", if s.trouble.is_empty() { word } else { "${s.trouble}. What you see may be out of date." }, if s.trouble.is_empty() { k.muted } else { k.warn })
         }
+        let whom = hemopod.model.Whom.Box(hemopod.model.key_of(c.id))
         v.row("actions", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
             if hemopod.model.is_up(c) {
-                hemopod.parts.button(mut v, "restart", "Restart", .Plain, hemopod.model.can(s, .Restart), .Do(.Restart))
-                hemopod.parts.button(mut v, "stop", "Stop", .Plain, hemopod.model.can(s, .Stop), .Do(.Stop))
+                hemopod.parts.button(mut v, "restart", "Restart", .Plain, s.open && hemopod.model.can(s, .Restart, i), .Do { act: .Restart, whom })
+                hemopod.parts.button(mut v, "stop", "Stop", .Plain, s.open && hemopod.model.can(s, .Stop, i), .Do { act: .Stop, whom })
             } else {
-                hemopod.parts.button(mut v, "start", "Start", .Plain, hemopod.model.can(s, .Start), .Do(.Start))
+                hemopod.parts.button(mut v, "start", "Start", .Plain, s.open && hemopod.model.can(s, .Start, i), .Do { act: .Start, whom })
             }
         }
     }
@@ -214,7 +216,7 @@ pub fn draw(s: hemopod.model.State, k: hemopod.theme.Look, w: f32, h: f32, mut v
         // The next container of the project fades in over the last.
         let turn = v.style(ui.Style { fade_enter: true, enter_dy: 10.0, transition: .Curve(ui.motion.SETTLE.enter) })
         v.col(c.id, ui.Box { w: .Fixed(main_w), h: .Fill, gap: GAP, style: turn }) { mut v =>
-            head(s, c, !wide, k, mut v)
+            head(s, c, i, !wide, k, mut v)
             cards(s, c, main_w, k, mut v)
             log(s, main_w, std.num.max(h - HEAD_H - CARDS_H - 2.0 * GAP - hemopod.board.PAD, 80.0), k, mut v)
         }

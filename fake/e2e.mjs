@@ -1,13 +1,22 @@
-// [INPUT]: depends on engine.mjs; a built probe.exe, path in argv[2]
-// [OUTPUT]: provides end-to-end checks of the engine client over a real named pipe; exit 1 on any failure
-// [POS]: run by `dev.ps1 e2e`. Every case has its own pipe, and all run at the same time.
+// [INPUT]: depends on engine.mjs; a built probe program, path in argv[2]
+// [OUTPUT]: provides end-to-end checks of the engine client over a real named pipe or unix socket; exit 1 on any failure
+// [POS]: run by `dev.ps1 e2e` and `dev.sh e2e`. Every case has its own engine, and all run at the same time.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { containers, startEngine } from './engine.mjs';
+import fs from 'node:fs';
+import { containers, placeOf, startEngine } from './engine.mjs';
 
 const exe = process.argv[2];
 const web = containers()[0].Id;
+const nobody = placeOf(`hemopod_nobody_${process.pid}`);
+
+/** What an ended engine leaves outside Windows: a socket file with nobody behind it. A pipe just goes away. */
+const abandon = () => new Promise((ok) => {
+  if (process.platform === 'win32') return ok();
+  const child = spawn(process.execPath, ['-e', "require('net').createServer().listen(process.argv[1], () => process.kill(process.pid, 'SIGKILL'))", nobody.place]);
+  child.on('close', () => { assert.ok(fs.existsSync(nobody.place), 'no abandoned socket to test with'); ok(); });
+});
 
 const probe = (host, ...args) => new Promise((ok) => {
   const t = Date.now();
@@ -24,13 +33,15 @@ const cases = {
     assert.equal(r.code, 0, r.err);
     assert.equal(r.out, 'shop\tshop-db\trunning\nshop\tshop-job\texited\nshop\tshop-web\trunning\nstandalone\tlonely\texited\n');
   },
-  async 'no pipe means the engine is not running'() {
-    const r = await probe('npipe:////./pipe/hemopod_nobody_here');
-    assert.equal(r.code, 1);
-    assert.match(r.err, /engine is not running/);
+  async 'nobody there means the engine is not running'() {
+    for (const host of [placeOf('hemopod_never_there').host, nobody.host]) {
+      const r = await probe(host);
+      assert.equal(r.code, 1);
+      assert.match(r.err, /engine is not running/);
+    }
   },
   async 'another DOCKER_HOST is refused'() {
-    assert.match((await probe('tcp://10.0.0.1:2375')).err, /reads only npipe/);
+    assert.match((await probe('tcp://10.0.0.1:2375')).err, process.platform === 'win32' ? /reads only npipe/ : /reads only unix/);
   },
   async 'a stalled engine costs the time limit and no more'(e) {
     e.state.mode = 'stall';
@@ -105,7 +116,7 @@ const cases = {
     assert.deepEqual(e.state.answers, []);
   },
   async 'no question reads as nothing'() {
-    assert.equal((await probe('npipe:////./pipe/hemopod_nobody_here', 'question')).out, '\n');
+    assert.equal((await probe(nobody.host, 'question')).out, '\n');
   },
   async 'twenty clients at once all get the list'(e) {
     const all = await Promise.all(Array.from({ length: 20 }, () => probe(e.host)));
@@ -113,10 +124,12 @@ const cases = {
   },
 };
 
+await abandon();
 const results = await Promise.all(Object.entries(cases).map(async ([name, run], i) => {
   const e = await startEngine(`hemopod_e2e_${process.pid}_${i}`);
   try { await run(e); return [name, null]; } catch (err) { return [name, err]; } finally { await e.stop(); }
 }));
+if (process.platform !== 'win32') fs.rmSync(nobody.place, { force: true });
 for (const [name, err] of results) console.log(err ? `FAIL ${name}\n     ${err.message}` : `ok   ${name}`);
 const failed = results.filter(([, err]) => err).length;
 console.log(`e2e passed=${results.length - failed} failed=${failed}`);

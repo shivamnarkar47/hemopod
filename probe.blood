@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.docker (list, tail, meter, act, pipe_of, Engine.Pipe); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks
+// [INPUT]: depends on hemopod.docker (list, tail, meter, act, places, Engine.Live); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks
 // [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`
 // [POS]: console face of the engine client, beside the window in main.blood. fake/e2e.mjs drives it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -32,8 +32,8 @@ priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine } fails { he
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     let text = try {
-        let pipe = hemopod.docker.pipe_of(std.sys.Env.var("DOCKER_HOST"))?
-        provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, hemopod.docker.Engine.Pipe(move pipe) } { answer(args)? }
+        let places = hemopod.docker.places(std.sys.Env.var("DOCKER_HOST"), std.sys.Env.var("HOME") ?? "")?
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, std.os.Libc, hemopod.docker.Engine.Live(move places) } { answer(args)? }
     } catch {
         e => { std.sys.Stdio.eprintln("hemopod: ${e.words()}"); return 1 }
     }

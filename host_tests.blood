@@ -1,0 +1,26 @@
+// [INPUT]: depends on hemopod.host, and on the computer the tests run on
+// [OUTPUT]: provides tests of one real reading, which check the C layouts, and of the processor share
+// [POS]: test sibling of host.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.host_tests
+
+const GIB: u64 = 1_073_741_824
+
+test "a reading of this computer has sane figures" {
+    provide { hemopod.host.Kernel } {
+        let m = hemopod.host.open(if std.os.target() is .Windows { "C:\\" } else { "/" })
+        let r = hemopod.host.read(m)
+        assert r.cores >= 1 && r.cores <= 1024
+        assert r.spent > 0 && r.idle > 0 && r.idle <= r.spent
+        assert r.memory_total >= GIB && r.memory_total < 65536 * GIB
+        assert r.memory_used > r.memory_total / 100 && r.memory_used <= r.memory_total
+        assert r.disk_total >= GIB && r.disk_free > 0 && r.disk_free <= r.disk_total
+    }
+}
+
+test "the processor share is the part that was not idle, and a counter that ran over gives 0" {
+    let a = hemopod.host.Reading { idle: 100, spent: 200 }
+    let b = hemopod.host.Reading { idle: 175, spent: 300 }
+    assert (hemopod.host.cpu_share(a, b) - 0.25).abs() < 0.001
+    assert hemopod.host.cpu_share(b, a) == 0.0 && hemopod.host.cpu_share(a, a) == 0.0
+}

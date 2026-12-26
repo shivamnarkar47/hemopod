@@ -22,6 +22,9 @@ for (const list of document.querySelectorAll('[role=tablist]')) {
     pick(t)
     t.focus()
   })
+  // A Mac opens on the macOS tab, where there is one.
+  const mac = /^Mac/.test(navigator.platform) && all.find(t => t.textContent === 'macOS')
+  if (mac) pick(mac)
 }
 
 for (const b of document.querySelectorAll('[data-copy]')) {

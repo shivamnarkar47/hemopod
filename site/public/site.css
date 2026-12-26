@@ -105,7 +105,8 @@ dd{margin:.2em 0 0;color:var(--ink-2)}
 .steps li:before{content:counter(step);color:var(--red-light);grid-row:span 2}
 .steps b{font-weight:400}
 .steps span{color:var(--ink-2);grid-column:2}
-.steps+.box{margin-top:2em}
+.panel>:is(.steps,.foot)+.box{margin-top:2em}
+.box p a,.steps a{color:#fff;text-decoration-color:var(--red);text-underline-offset:.25em}
 
 pre{margin:0;overflow-x:auto;color:#e3e1dd;font:clamp(12px,3.35vw,14px)/var(--lh) var(--text)}
 code{font-family:var(--text)}

@@ -1,11 +1,18 @@
-// [INPUT]: depends on shell32 (ShellExecuteW); kernel32 (GetFileAttributesW); hemopod.docker (Engine, reply_of); std.json; std.sys.utf8_to_utf16_nul
-// [OUTPUT]: provides launch(root, turn) -> why it failed or "", complaint(), QUESTIONS, Turn, extern service Shell
-// [POS]: starts and stops the engine of Docker Desktop without its window. work.blood calls it and watches the engine for the result.
+// [INPUT]: depends on shell32 (ShellExecuteW); kernel32 (GetFileAttributesW); on macOS std.sys.Process and std.sys.Fs; hemopod.docker (Engine, reply_of); std.json; std.sys.utf8_to_utf16_nul
+// [OUTPUT]: provides launch(root, turn) -> why it failed or "", clients(home), run_client(), refusal(), complaint(), QUESTIONS, START_NOTE, Turn, extern service Shell
+// [POS]: starts and stops the engine of Docker Desktop; on Windows without its window, on macOS with the documented `docker desktop` command. work.blood calls it and watches the engine for the result.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.desktop
 
 @derive(Copy, Eq, Show)
 pub enum Turn { On, Off }
+
+/// What the user may expect of a start. macOS has no documented start that rules the window out.
+pub const START_NOTE: str = if std.os.target() is .MacOs { "It starts Docker Desktop." } else { "It starts without the Docker Desktop window." }
+
+// ----------------------------------------------------------------------------
+// Windows: the backend itself
+// ----------------------------------------------------------------------------
 
 priv const HIDDEN: i32 = 0
 /// ShellExecuteW answers with a larger number when it worked.
@@ -27,8 +34,8 @@ pub fn command(turn: Turn) -> (str, str) {
     }
 }
 
-/// Starts the program for `turn` and returns at once. The program outlives hemopod.
-pub fn launch(root: str, turn: Turn) -> str needs { Shell } {
+priv fn launch_windows(root: str, turn: Turn) -> str needs { Shell } {
+    if !(std.os.target() is .Windows) { return "" }
     let (program, args) = command(turn)
     let file = std.sys.utf8_to_utf16_nul("${root}\\${program}")
     if Shell.attributes(file.view_of()) == NO_FILE { return "Docker Desktop is not installed in ${root}" }
@@ -40,7 +47,73 @@ pub fn launch(root: str, turn: Turn) -> str needs { Shell } {
 }
 
 // ----------------------------------------------------------------------------
-// Questions Docker Desktop asks while it starts
+// macOS: `docker desktop start` and `docker desktop stop`
+// ----------------------------------------------------------------------------
+
+/// The command answers at once with `--detach`. This is for one that hangs.
+priv const CLIENT_LIMIT_NS: u64 = 60_000_000_000
+
+/// Where the docker client may be. An app opened from Finder gets a PATH without most of these, so it is not
+/// asked. The client inside Docker Desktop comes first: it always has the `desktop` command.
+pub fn clients(home: str) -> Vec<str> {
+    let all: Vec<str> = ["/Applications/Docker.app/Contents/Resources/bin/docker"]
+    if !home.is_empty() {
+        all.push("${home}/Applications/Docker.app/Contents/Resources/bin/docker")
+        all.push("${home}/.docker/bin/docker")
+    }
+    all.push("/usr/local/bin/docker")
+    all.push("/opt/homebrew/bin/docker")
+    all
+}
+
+/// Why the client did not do it, from what it wrote.
+pub fn refusal(turn: Turn, said: str) -> str {
+    // A client from Homebrew, without Docker Desktop, does not know the command.
+    if said.contains("unknown command") || said.contains("not a docker command") {
+        return "this docker client has no `docker desktop` command. Install or update Docker Desktop"
+    }
+    let text = said.trim().clone()
+    let word = if turn == .On { "start" } else { "stop" }
+    if text.is_empty() { "`docker desktop ${word}` failed and gave no reason" } else { text.lines()[0].clone() }
+}
+
+/// Runs `client desktop start` or `client desktop stop`, and returns why it failed, or "".
+pub fn run_client(client: str, turn: Turn) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(client)
+    std.sys.arg(mut cmd, "desktop")
+    std.sys.arg(mut cmd, if turn == .On { "start" } else { "stop" })
+    std.sys.arg(mut cmd, "--detach")
+    cmd.timeout_ns = CLIENT_LIMIT_NS
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } => { return "cannot run ${client}: ${kind}" }
+    }
+    if out.timed_out { return "${client} did not answer" }
+    if out.status is .Code { code: 0 } { return "" }
+    refusal(turn, if out.stderr.trim().is_empty() { out.stdout } else { out.stderr })
+}
+
+priv fn launch_mac(home: str, turn: Turn) -> str needs { std.sys.Process, std.sys.Fs } {
+    for client in clients(home) {
+        let there: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(client)
+        if there is .Ok(true) { return run_client(client, turn) }
+    }
+    "Docker Desktop is not installed: there is no docker client in Docker.app, ~/.docker/bin, /usr/local/bin or /opt/homebrew/bin"
+}
+
+// ----------------------------------------------------------------------------
+// Either
+// ----------------------------------------------------------------------------
+
+/// Asks for `turn` and returns why that failed, or "". The engine gets there later, and outlives hemopod.
+/// `root` is the install folder of Docker Desktop on Windows, and the user's home folder on macOS.
+pub fn launch(root: str, turn: Turn) -> str needs { Shell, std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .Windows { return launch_windows(root, turn) }
+    if std.os.target() is .MacOs { return launch_mac(root, turn) }
+    "hemopod cannot start or stop the engine on this system"
+}
+
+// ----------------------------------------------------------------------------
+// Questions Docker Desktop asks on Windows while it starts
 // ----------------------------------------------------------------------------
 
 /// Docker Desktop serves its open question here, and waits until someone answers.
