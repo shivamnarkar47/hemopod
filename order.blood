@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.docker (Container, Act, Life); hemopod.model.is_up; hemopod.words.short_name; std.text
-// [OUTPUT]: provides Until, Need, Stage, Member, Round, Move, Word, Reading, needs_of(label), plan(act, project, rows, chosen), wanted(round), learn(round, readings), done(round, id, worked, now), step(round, now), give_up(round, why), over(round), halted(round, id, comes_back, now), works_on(round, id), HEALTH_S, JOB_S, LATE_S
+// [OUTPUT]: provides Until, Need, Stage, Member, Round, Move, Word, Reading, needs_of(label), plan(act, project, rows, chosen), wanted(round), learn(round, readings), done(round, id, worked, now), step(round, now), give_up(round, why), over(round), halted(round, id, comes_back, now), works_on(round, id), HEALTH_S, JOB_S, LATE_S, WAITING
 // [POS]: the order in which a project starts and stops, as Compose does it. Pure: round.blood asks the engine and tells this file what it said.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.order
@@ -9,6 +9,8 @@ pub const HEALTH_S: u64 = 300
 pub const JOB_S: u64 = 1800
 /// How long a container that someone else starts may stay down before nobody waits for it any more.
 pub const LATE_S: u64 = 60
+/// What a tile says until the first step.
+pub const WAITING: str = "waiting"
 /// Names a notice gives before it only counts.
 priv const NAMES: u64 = 4
 
@@ -194,7 +196,7 @@ pub fn plan(act: hemopod.docker.Act, project: str, rows: Vec<hemopod.docker.Cont
         }
         members.push(Member {
             id: c.id.clone(), name: hemopod.words.short_name(c.name, project), full: c.name.clone(), chosen: chosen.contains(c.id), stage: .Waiting, links
-            was_up: hemopod.model.is_up(c), life: .Unknown, since: 0, wait: "", freed: false, fault: "", cause: n
+            was_up: hemopod.model.is_up(c), life: .Unknown, since: 0, wait: WAITING, freed: false, fault: "", cause: n
         })
     }
     if act == .Start {

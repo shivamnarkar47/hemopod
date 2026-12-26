@@ -418,7 +418,7 @@ priv fn perform(mut s: State, act: hemopod.docker.Act, project: str, targets: Ve
     // A notice of actions that still run stays, so that a new one does not hide what failed.
     if s.busy.len() == 0 { s.noticed = false }
     for t in targets {
-        s.busy.push(Busy { id: t.id.clone(), act, wait: if project.is_empty() { "" } else { "waiting" } })
+        s.busy.push(Busy { id: t.id.clone(), act, wait: if project.is_empty() { "" } else { hemopod.order.WAITING.clone() } })
         if project.is_empty() { s.jobs.push(.Act { id: t.id.clone(), name: t.name.clone(), act }) }
     }
     if !project.is_empty() { s.jobs.push(.Order(hemopod.order.plan(act, project, s.rows, [t.id.clone() for t in targets]))) }

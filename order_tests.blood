@@ -79,6 +79,14 @@ test "a service starts after those it needs, and the rest in parallel" {
     assert hemopod.order.over(r)
 }
 
+test "a container whose turn comes at once is told so" {
+    for r in [starts([box("db", "")]), stops([up(box("db", ""))])] {
+        let one = r.clone()
+        let m = hemopod.order.step(mut one, 0)
+        assert m.words.len() == 1 && m.words[0] == .Waits { id: "db", what: "" }
+    }
+}
+
 test "a dependency has to be healthy, not only up" {
     let r = starts([box("db", ""), box("web", "db:service_healthy:false")])
     assert step(mut r, 0) == "go db; web waiting for db" && hemopod.order.wanted(r).len() == 0
