@@ -31,7 +31,7 @@ jobs:
           docker stop -t 1 stop_ignored stop_nginx; docker kill killed; docker kill -s HUP hup; docker restart -t 1 restarted; docker rm -f removed
           sleep 2
           curl -s --unix-socket /var/run/docker.sock "http://d/containers/json?all=1" | jq -r '.[] | [.Names[0], .State, .Status] | @tsv'
-          show() { curl -sD- --unix-socket /var/run/docker.sock -G "http://d/events" --data-urlencode "since=$1" --data-urlencode "until=$(date +%s)" --data-urlencode 'filters={"type":["container"],"event":["die","kill","oom","stop","start","restart","health_status","destroy"]}' | sed 's/\r$//' | grep '^[{D]' | sed 's/^Date.*/"&"/' | jq -r '[.timeNano, .Actor.Attributes.name, .Action, .Actor.Attributes.exitCode // "-", .Actor.Attributes.signal // "-"] | @tsv'; }
+          show() { curl -s --unix-socket /var/run/docker.sock -G "http://d/events" --data-urlencode "since=$1" --data-urlencode "until=$(date +%s)" --data-urlencode 'filters={"type":["container"],"event":["die","kill","oom","stop","start","restart","health_status","destroy"]}' | jq -r '[.timeNano, .Actor.Attributes.name, .Action, .Actor.Attributes.exitCode // "-", .Actor.Attributes.signal // "-"] | @tsv'; }
           echo '=== each'; show "$start" | grep -v '	loop	'; echo '=== loop'; show "$start" | grep '	loop	' | head -30
           echo '=== one raw'; curl -s --unix-socket /var/run/docker.sock -G "http://d/events" --data-urlencode "since=$start" --data-urlencode "until=$(date +%s)" --data-urlencode 'filters={"event":["oom","health_status"]}' | head -3
           echo '=== engine stops while this listens'
