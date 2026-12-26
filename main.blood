@@ -19,6 +19,7 @@ fn window(
     deeds: std.sync.Channel<hemopod.work.Deed>,
     targets: std.sync.Channel<Vec<str>>,
     turns: std.sync.Channel<hemopod.desktop.Turn>,
+    trips: std.sync.Channel<str>,
     local: bool,
 ) -> u8 needs { ui.WindowHost, std.sys.Clock, hemopod.badge.Desk } {
     // Someone who turned animations off in Windows goes straight to the page.
@@ -35,6 +36,7 @@ fn window(
         { _w, s, mut v => hemopod.view.draw(s, mut v) },
         { mut s, move msg, mut c =>
             let asked = s.asking
+            if msg is .Find { c.focus(hemopod.home.find_id()) }
             hemopod.model.update(mut s, msg)
             if s.asking && !asked { c.focus(hemopod.view.cancel_id()) }
         }) {
@@ -49,7 +51,15 @@ fn window(
         r.set_idle_wait_ms(if changed { SPLASH_MS } else { LOOK_MS })
         while move news.try_recv() is .Ok(found) { if hemopod.model.apply(mut s, move found) { changed = true } }
         if changed { r.invalidate(ui.app.MAIN) }
-        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, move job) }
+        for job in move std.mem.take(mut s.jobs) {
+            if job is .Copy { text, said } {
+                let ok = false
+                let _ = r.with_window(ui.app.MAIN) { mut sh => ok = sh.clipboard_write(text) }
+                let _ = hemopod.model.apply(mut s, .Copied { said: said.clone(), ok })
+                r.invalidate(ui.app.MAIN)
+            }
+            hemopod.work.hand_out(poke, watch, deeds, targets, turns, trips, move job)
+        }
     }
     0
 }
@@ -79,6 +89,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         let deeds = std.sync.Channel.unbounded<hemopod.work.Deed>()
         let targets = std.sync.Channel.unbounded<Vec<str>>()
         let turns = std.sync.Channel.unbounded<hemopod.desktop.Turn>()
+        let trips = std.sync.Channel.unbounded<str>()
         let code = scope {
             let polls = fork { hemopod.work.poll_loop(news, poke) }
             let logs = fork { hemopod.work.log_loop(news, watch) }
@@ -89,13 +100,15 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let meters = fork { hemopod.work.meter_loop(news, targets) }
             let pcs = fork { hemopod.work.pc_loop(news, drive) }
             let turner = fork { hemopod.work.turn_loop(news, turns, root) }
-            let code = window(news, poke, watch, deeds, targets, turns, local)
+            let tripper = fork { hemopod.work.trip_loop(news, trips) }
+            let code = window(news, poke, watch, deeds, targets, turns, trips, local)
             // Closed channels end the loops, and cancelling ends a request they still wait for.
             poke.close()
             watch.close()
             deeds.close()
             targets.close()
             turns.close()
+            trips.close()
             news.close()
             std.tasks.scope_token().cancel()
             std.tasks.Task.join_ok(move polls)
@@ -106,6 +119,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             std.tasks.Task.join_ok(move meters)
             std.tasks.Task.join_ok(move pcs)
             std.tasks.Task.join_ok(move turner)
+            std.tasks.Task.join_ok(move tripper)
             code
         }
         std.sync.Channel.release(move news)
@@ -114,6 +128,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         std.sync.Channel.release(move deeds)
         std.sync.Channel.release(move targets)
         std.sync.Channel.release(move turns)
+        std.sync.Channel.release(move trips)
         code
     }
 }

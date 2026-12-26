@@ -33,6 +33,8 @@ members:
   badge.blood: puts the icon and the black title bar on the window, and reads the animation setting of Windows; user32 and dwmapi; does nothing on macOS
   desktop.blood: on Windows launches Docker Desktop's backend with --with-frontend=false, and `docker desktop stop`; answers its docker-users question over \\.\pipe\errorReporter; on macOS finds the docker client and runs its `desktop` command
   docker.blood: Engine API client; service Engine with a Live layer and a Canned test layer, list, act, tail, meter, error wording
+  links.blood: what a click on a published port opens in the browser or copies; pure
+  seek.blood: the container search of the home page; pure
   logs.blood: log frame splitting, escape code removal, wrapping
   wire.blood: one request over the local transport of the system; limits
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation
@@ -42,6 +44,8 @@ members:
   desktop_tests.blood: client places and refusal wording tests
   host_tests.blood: one real reading of this computer, processor share tests
   docker_tests.blood: reply, ordering, measurement, error and DOCKER_HOST tests on canned replies
+  links_tests.blood: address, scheme, database port and IPv6 tests
+  seek_tests.blood: search, port click and log copy tests
   logs_tests.blood: frame, cleaning and wrapping tests, random bytes included
   model_tests.blood: selection, question, action, group action, project, measurement, log following, engine failure and splash clock tests
   words_tests.blood: figure and name wording tests

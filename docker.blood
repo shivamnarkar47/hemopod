@@ -192,6 +192,8 @@ pub struct Port {
     /// 0 when the port is not published on the host.
     @std.Json(rename: "PublicPort") pub outside: u64 = 0
     @std.Json(rename: "Type") pub proto: str = "tcp"
+    /// The address of this PC it is published on. "" and the zero addresses mean all of them.
+    @std.Json(rename: "IP") pub ip: str = ""
 }
 
 @derive(Eq)
@@ -239,7 +241,8 @@ priv fn ports_of(w: Wire) -> Vec<Port> {
     ports.sort_by { a, b =>
         if a.outside != b.outside { a.outside.cmp(b.outside) }
         else if a.inside != b.inside { a.inside.cmp(b.inside) }
-        else { a.proto.cmp(b.proto) }
+        else if a.proto != b.proto { a.proto.cmp(b.proto) }
+        else { a.ip.cmp(b.ip) }
     }
     ports
 }

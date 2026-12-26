@@ -149,9 +149,15 @@ priv fn cards(s: hemopod.model.State, c: hemopod.docker.Container, w: f32, k: he
             v.text("image_name", "Image", k.muted)
             v.text("image", c.image, k.body)
             v.spacer("s", .Fill, .Fixed(2.0))
-            let ports = hemopod.words.ports(c)
+            let ports = hemopod.links.links(c)
             v.text("ports_name", "Ports, PC to container", k.muted)
-            v.text("ports", if ports.len() == 0 { "none open" } else { std.text.join(ports, "   ") }, k.body)
+            if ports.len() == 0 { v.text("ports", "none open", k.body) }
+            else {
+                let clip = v.style(ui.Style { clip_children: true })
+                v.row("ports", ui.Box { h: .Fixed(20.0), gap: 6.0, style: clip }) { mut v =>
+                    for l in ports { hemopod.parts.port(mut v, l, l.label, hemopod.model.key_of(c.id)) }
+                }
+            }
         }
     }
 }
@@ -188,6 +194,7 @@ priv fn log(s: hemopod.model.State, w: f32, h: f32, k: hemopod.theme.Look, mut v
             v.text("name", "Log", k.muted)
             v.space()
             if s.log_up > 0.0 { hemopod.parts.button(mut v, "latest", "Jump to latest", .Plain, true, .Scroll { pane: .Log, to: 0.0 }) }
+            if s.lines.len() > 0 { hemopod.parts.small_button(mut v, "copy", "Copy all", true, .CopyLog) }
         }
         if !s.log_trouble.is_empty() { v.text("trouble", s.log_trouble, k.warn) }
         else if !s.log_loaded { v.text("wait", "Reading the log", k.muted) }

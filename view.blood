@@ -111,6 +111,14 @@ priv fn notice(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.
     }
 }
 
+/// A short word at the lower edge, such as what was copied.
+priv fn hint(s: hemopod.model.State, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(hemopod.theme.raised()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, pad: ui.Insets.xy(16.0, 9.0) })
+    v.row("hint_at", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: h - 60.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("hint", ui.Box { w: .Hug, style: bar }) { mut v => v.text("t", s.hint, k.body) }
+    }
+}
+
 pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
     let k = hemopod.theme.look_of(mut v)
     let w = v.width()
@@ -134,7 +142,9 @@ pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
             page(s, p, hemopod.home.spot(s, plan), w, h, k, mut v)
         }
         if n > 0.0 { notice(s, n, w, h, k, mut v) }
+        if s.hint_s > 0.0 && !s.noticed { hint(s, h, k, mut v) }
         if s.asking || a > 0.0 { ask(s, a, w, h, k, mut v) }
     }
+    if !s.open && !s.asking && !covered { v.key(.Char { ch: 102 }, ui.Mods { cmd: true }, .Find) }
     if s.open && !s.asking { v.key(.Escape, ui.Mods {}, .Close) }
 }

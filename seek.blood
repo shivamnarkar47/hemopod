@@ -1,0 +1,41 @@
+// [INPUT]: depends on hemopod.docker.Container; hemopod.model.Group; std.text.lower
+// [OUTPUT]: provides words_of(text), fits(container, words), narrow(groups, rows, text), count(groups)
+// [POS]: the search on the home page: which containers fit what the user typed. Pure. model.blood keeps the result in State.shown.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.seek
+
+/// The words of a search, in small letters.
+pub fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in std.text.lower(text).split(" ") { if !w.trim().is_empty() { out.push(w.trim().clone()) } }
+    out
+}
+
+/// True when the name, the project or the image of `c` holds each word.
+pub fn fits(c: hemopod.docker.Container, words: Vec<str>) -> bool {
+    let name = std.text.lower(c.name)
+    let project = std.text.lower(c.project)
+    let image = std.text.lower(c.image)
+    for w in words { if !name.contains(w) && !project.contains(w) && !image.contains(w) { return false } }
+    true
+}
+
+/// `groups` with only the rows that fit `text`. A project without any goes away.
+pub fn narrow(groups: Vec<hemopod.model.Group>, rows: Vec<hemopod.docker.Container>, text: str) -> Vec<hemopod.model.Group> {
+    let words = words_of(text)
+    let out: Vec<hemopod.model.Group> = []
+    for g in groups {
+        let live: Vec<u64> = []
+        let idle: Vec<u64> = []
+        for i in g.live { if fits(rows[i], words) { live.push(i) } }
+        for i in g.idle { if fits(rows[i], words) { idle.push(i) } }
+        if live.len() + idle.len() > 0 { out.push(hemopod.model.Group { name: g.name.clone(), live, idle }) }
+    }
+    out
+}
+
+pub fn count(groups: Vec<hemopod.model.Group>) -> u64 {
+    let n: u64 = 0
+    for g in groups { n += g.live.len() + g.idle.len() }
+    n
+}
