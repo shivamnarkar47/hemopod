@@ -1,8 +1,18 @@
 // [INPUT]: depends on whale.wasm (whale_frame, blood_alloc, memory); the markup of page.blood
-// [OUTPUT]: provides the tabs, the copy button and the moving whale. Without it the page is complete and still.
+// [OUTPUT]: provides the tabs, the download for the system of the visitor, the copy button and the moving whale. Without it the page is complete and still.
 // [POS]: the glue between the page and the browser. The whale itself is drawn by whale/whale.blood.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 document.documentElement.classList.add('js')
+
+// The system of the visitor, by the name of its tab, or '' when Hemopod does not run there.
+const system = (() => {
+  const name = navigator.userAgentData?.platform || navigator.platform || ''
+  if (/^Win/.test(name)) return 'Windows'
+  // An iPad says that it is a Mac, but no Mac has a touch screen.
+  if (/^mac/i.test(name) && navigator.maxTouchPoints < 2) return 'macOS'
+  return ''
+})()
+document.querySelector('.elsewhere').hidden = system !== ''
 
 for (const list of document.querySelectorAll('[role=tablist]')) {
   const all = [...list.children]
@@ -22,9 +32,9 @@ for (const list of document.querySelectorAll('[role=tablist]')) {
     pick(t)
     t.focus()
   })
-  // A Mac opens on the macOS tab, where there is one.
-  const mac = /^Mac/.test(navigator.platform) && all.find(t => t.textContent === 'macOS')
-  if (mac) pick(mac)
+  // The download and the steps for this system come first.
+  const own = all.find(t => t.textContent === system)
+  if (own) pick(own)
 }
 
 for (const b of document.querySelectorAll('[data-copy]')) {

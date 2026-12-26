@@ -61,6 +61,7 @@ priv const HERO: str = r##"<header id="top" class="hero"><div class="words">
 a <a class="stamp" href="#light">light</a> <a class="stamp" href="#app">native app</a> for Windows and macOS, <a class="stamp" href="#code">written in Blood</a>.<br>
 it also <a class="stamp" href="#engine">starts and stops</a> the Docker engine.</p>
 <p class="warn"><strong>needs Docker Desktop installed.</strong> Hemopod replaces its window, not its engine.</p>
+<p class="elsewhere" hidden>Hemopod runs on Windows and macOS only. open this page there to install it.</p>
 {{get}}
 <p class="links">{{links}}</p></div>
 <button type="button" class="whale" aria-label="Play the whale animation again"><svg viewBox="0 0 270 242" aria-hidden="true"><use href="#whale"/></svg><canvas width="232" height="208" aria-hidden="true"></canvas></button></header>
