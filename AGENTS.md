@@ -11,6 +11,8 @@ data flow:
 
 directory:
   icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
+  mac/: Hemopod.app and its disk image for macOS (Info.plist, icon.swift, bundle.sh), the install of Blood on a runner, and the launch check (smoke.sh, window.swift)
+  .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release
   fake/: stand-in Docker engine and the end-to-end checks that use it
   docs/: screenshots of README.md, taken against the fake engine
 
@@ -46,6 +48,7 @@ config:
   package.blood: package manifest, FFI symbol grants for kernel32 and ui
   package.lock: pinned hashes of the ui packages
   dev.ps1: runs `blood` with the MSVC and Windows SDK paths from ../activate.ps1; adds the `e2e` and `setup` commands
+  dev.sh: the same for macOS, without `setup`; `dmg` makes dist/Hemopod-VERSION-macos-arm64.dmg
   setup.iss: Inno Setup 6 script; per-user install to %LOCALAPPDATA%\Programs\hemopod, Start menu entry, optional engine start at sign-in, uninstaller
   DOCKER_HOST: environment variable; npipe:////./pipe/NAME selects another engine pipe
 
