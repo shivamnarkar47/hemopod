@@ -300,7 +300,7 @@ pub fn draw(s: hemopod.model.State, p: Plan, hide: bool, k: hemopod.theme.Look, 
                     v.text("title", "Connecting to the Docker engine", k.muted)
                 } else {
                     v.text("title", s.trouble, k.head)
-                    v.text("hint", if s.local { "It starts without the Docker Desktop window." } else { "The list comes back by itself when the engine answers." }, k.muted)
+                    v.text("hint", if s.local { hemopod.desktop.START_NOTE } else { "The list comes back by itself when the engine answers." }, k.muted)
                     if s.local {
                         v.spacer("s", .Fill, .Fixed(8.0))
                         hemopod.parts.button(mut v, "start", "Start engine", .Plain, hemopod.model.can_turn(s, .On), .Engine(.On))
