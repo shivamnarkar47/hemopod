@@ -1,5 +1,5 @@
 project: hemopod - native Windows and macOS viewer for Docker containers, talking to the engine without Docker Desktop's window
-stack: Blood 0.0.22 + ui + ui.app (D3D12, DirectWrite) + Docker Engine API over HTTP/1.0 on a named pipe; Node for the fake engine
+stack: Blood 0.0.22 + ui + ui.app (D3D12, DirectWrite) + Docker Engine API over HTTP/1.0 on a named pipe; Node for the fake engine and for the local web server
 
 data flow:
   Windows login: HKCU Run -> hemopod.exe --start-engine -> work.start_engine, no window
@@ -12,9 +12,13 @@ data flow:
 directory:
   icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
   mac/: Hemopod.app and its disk image for macOS (Info.plist, icon.swift, bundle.sh), the install of Blood on a runner, and the launch check (smoke.sh, window.swift)
-  .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release
+  .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release; windows.yml does the same for Windows with setup.exe, then publishes the website
+  win/: the install of Blood on a Windows runner (install-blood.ps1), and the check that the setup installs, opens and removes Hemopod (smoke.ps1; only on a runner)
   fake/: stand-in Docker engine and the end-to-end checks that use it
-  docs/: screenshots of README.md, taken against the fake engine
+  docs/: screenshots of README.md and of the website, taken against the fake engine
+  site/: the website, a package of its own; main.blood writes index.html from page.blood (words and structure) and html.blood (escaping, coloured code), html_tests.blood tests them, serve.mjs shows the result on this PC, publish.sh puts it on the branch gh-pages
+  site/whale/: the moving whale at the top of the website, a package that builds to WebAssembly; dev.ps1 copies splash_shape.blood into it
+  site/public/: files that go out as they are; site.css, site.js, favicon.svg, fonts/ with their licenses
 
 members:
   main.blood: window entry `hemopod.main`; forks the background tasks, moves News into the state every 100 ms, ends the tasks on close
@@ -51,8 +55,8 @@ members:
 config:
   package.blood: package manifest, FFI symbol grants for kernel32 and ui
   package.lock: pinned hashes of the ui packages
-  dev.ps1: runs `blood` with the MSVC and Windows SDK paths from ../activate.ps1; adds the `e2e` and `setup` commands
-  dev.sh: the same for macOS, without `setup`; `dmg` makes dist/Hemopod-VERSION-macos-arm64.dmg
+  dev.ps1: runs `blood` with the MSVC and Windows SDK paths from ../activate.ps1; adds the `e2e`, `setup` and `site` commands
+  dev.sh: the same for macOS, without `setup` and `site`; `dmg` makes dist/Hemopod-VERSION-macos-arm64.dmg
   setup.iss: Inno Setup 6 script; per-user install to %LOCALAPPDATA%\Programs\hemopod, Start menu entry, optional engine start at sign-in, uninstaller
   DOCKER_HOST: environment variable; npipe:////./pipe/NAME selects another engine pipe; on macOS unix:///PATH
 
@@ -62,7 +66,10 @@ commands:
   .\dev.ps1 check | test | lint | e2e
   .\dev.ps1 build hemopod.main -o hemopod.exe
   .\dev.ps1 setup    builds hemopod.exe and dist\setup.exe
+  .\dev.ps1 site [serve]    tests and builds the website into dist\site; serve shows it at http://localhost:8080
   node fake/engine.mjs NAME [MODE]: a fake engine to open the window against
+  release: set the version in package.blood, push a tag of the same name; GitHub Actions builds both downloads and publishes the website
+  website only: run the workflow Windows by hand on main
   blood guide | blood guide std | blood guide list: language, stdlib and topic reference
 
 protocol: Update this header on change, then check AGENTS.md

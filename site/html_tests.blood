@@ -1,0 +1,22 @@
+// [INPUT]: depends on hemopod.site.html, hemopod.site.between
+// [OUTPUT]: tests of escaping, colouring and cutting source text
+// [POS]: run by `dev.ps1 site`
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.site.html_tests
+
+test "signs of HTML are escaped" { assert hemopod.site.html.esc("a<b & \"c\">") == "a&lt;b &amp; &quot;c&quot;&gt;" }
+
+test "code is coloured and keeps its text" {
+    assert hemopod.site.html.blood("fn f(t: Turn)") == "<span class=\"k\">fn</span><span class=\"p\"> </span>f<span class=\"p\">(</span>t<span class=\"p\">: </span><span class=\"t\">Turn</span><span class=\"p\">)</span>"
+    assert hemopod.site.html.blood("r\"a\\b\" // <x>") == "<span class=\"s\">r&quot;a\\b&quot;</span><span class=\"p\"> </span><span class=\"c\">// &lt;x&gt;</span>"
+}
+
+test "an open string and a lone slash end" {
+    assert hemopod.site.html.blood("\"a") == "<span class=\"s\">&quot;a</span>"
+    assert hemopod.site.html.blood("\"a\\") == "<span class=\"s\">&quot;a\\</span>"
+    assert hemopod.site.html.blood("/") == "<span class=\"p\">/</span>"
+}
+
+test "between cuts out what lies between two marks" {
+    assert hemopod.site.between("version: \"1.2\"", "version: \"", "\"")? == "1.2"
+}

@@ -87,6 +87,12 @@ You need Blood 0.0.22, the MSVC linker with a Windows SDK, Node for the end-to-e
 
 On macOS you need Blood 0.0.22, Xcode Command Line Tools 16.3 or later, and Node. `./dev.sh` takes `check`, `test`, `e2e` and `build` in the same way; `./dev.sh dmg` builds the app and its disk image. GitHub Actions runs all of this on every push.
 
+The website is also written in Blood. On Windows, `.\dev.ps1 site serve` builds it into `dist\site` and shows it at http://localhost:8080. The finished one is at https://shivamnarkar47.github.io/hemopod/.
+
+## Release
+
+Set the version in `package.blood`, commit, and push a tag of the same name, such as `0.0.3`. GitHub Actions builds and checks both apps, adds `setup.exe` and the disk image to the release, and then publishes the website for it. To publish the website again without a release, run the workflow *Windows* by hand on `main`.
+
 [AGENTS.md](AGENTS.md) maps the source files.
 
 ## License

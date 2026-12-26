@@ -1,0 +1,232 @@
+// [INPUT]: depends on hemopod.splash_shape, which dev.ps1 copies here from the app
+// [OUTPUT]: provides W, H and the export whale_frame(seconds, pixels): one RGBA picture of the drop that turns into the whale
+// [POS]: the drawing at the top of the website, compiled to WebAssembly. public/site.js puts its pixels on a canvas.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.whale
+
+pub const W: i32 = 232
+pub const H: i32 = 208
+
+// ----------------------------------------------------------------------------
+// The score, in seconds. The first part follows splash.blood of the app.
+// ----------------------------------------------------------------------------
+
+priv const LAND: f32 = 0.42
+priv const EYE: f32 = 0.80
+priv const PULSE: f32 = 0.95
+priv const CELLS: f32 = 1.22
+/// One sweep of the heartbeat, once the whale is there.
+priv const SWEEP_S: f32 = 1.9
+
+/// Pixels for one unit of the 256 by 256 drawing.
+priv const SCALE: f32 = 0.86
+priv const FLOOR_Y: f32 = 206.0
+priv const FLOOR_PX: f32 = 184.0
+
+priv const BEAT_X: [f32; 6] = [84.0, 110.0, 122.0, 141.0, 153.0, 180.0]
+priv const BEAT_Y: [f32; 6] = [156.0, 156.0, 125.0, 186.0, 156.0, 156.0]
+priv const CELL_X: [f32; 3] = [104.0, 75.0, 133.0]
+priv const CELL_Y: [f32; 3] = [55.0, 37.0, 37.0]
+/// Drops that fly up from the impact: speed sideways, speed up, size.
+priv const SPRAY: [(f32, f32, f32); 8] = [
+    (-190.0, 250.0, 4.0), (-150.0, 330.0, 3.0), (-110.0, 280.0, 5.0), (-230.0, 180.0, 2.5),
+    (190.0, 260.0, 3.5), (150.0, 340.0, 2.5), (115.0, 290.0, 4.5), (235.0, 190.0, 2.0),
+]
+
+/// From shade to light. Dots of neighbouring inks mix into the tones between.
+priv const INKS: [u32; 6] = [0x2a070e, 0x6e0f20, 0xb0142c, 0xdc1f3a, 0xff4258, 0xffd9d5]
+priv const PALE: u32 = 0xffd9d5
+priv const WHITE: u32 = 0xf2f2f2
+priv const GROUND: u32 = 0x0a0a0a
+
+/// Bayer matrix: the order in which the dots of a 4 by 4 block light up.
+priv const BAYER: [f32; 16] = [0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0]
+
+// ----------------------------------------------------------------------------
+// Curves
+// ----------------------------------------------------------------------------
+
+priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 { std.num.max(lo, std.num.min(x, hi)) }
+
+/// How far `t` is from `from` on the way through `span`, 0 to 1.
+priv fn way(t: f32, from: f32, span: f32) -> f32 { clamp((t - from) / span, 0.0, 1.0) }
+
+priv fn lerp(a: f32, b: f32, x: f32) -> f32 { a + (b - a) * x }
+
+/// Goes past 1 and comes back.
+priv fn spring_out(x: f32) -> f32 { let y = x - 1.0; 1.0 + 2.4 * y * y * y + 1.4 * y * y }
+
+// ----------------------------------------------------------------------------
+// Pixels
+// ----------------------------------------------------------------------------
+
+priv fn put(mut out: [u8], x: i32, y: i32, ink: u32) {
+    if x < 0 || y < 0 || x >= W || y >= H { return }
+    let at = ((y * W + x) * 4).to_u64()
+    out[at] = ((ink >> 16) & 255).to_u8()
+    out[at + 1] = ((ink >> 8) & 255).to_u8()
+    out[at + 2] = (ink & 255).to_u8()
+    out[at + 3] = 255
+}
+
+/// The threshold of a pixel, between 0 and 1.
+priv fn grain(x: i32, y: i32) -> f32 { (BAYER[((y & 3) * 4 + (x & 3)).to_u64()] + 0.5) / 16.0 }
+
+/// A tone, 0 to 1, as one of the inks.
+priv fn shade(tone: f32, x: i32, y: i32) -> u32 {
+    let step = clamp(tone, 0.0, 1.0) * 5.0
+    INKS[std.num.clamp((step + grain(x, y)).to_i32(), 0, 5).to_u64()]
+}
+
+priv fn disc(mut out: [u8], cx: f32, cy: f32, r: f32, ink: u32) {
+    if r <= 0.0 { return }
+    for y in (cy - r).to_i32()..=(cy + r).to_i32() + 1 {
+        for x in (cx - r).to_i32()..=(cx + r).to_i32() + 1 {
+            let (dx, dy) = (x.to_f32() - cx, y.to_f32() - cy)
+            if dx * dx + dy * dy <= r * r { put(mut out, x, y, ink) }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// The drawing
+// ----------------------------------------------------------------------------
+
+/// Puts points of the drawing on the picture: squashed about the floor, then lifted.
+@derive(Copy)
+priv struct Place {
+    wide: f32
+    tall: f32
+    lift: f32
+}
+
+priv fn Place.x(p: Place, x: f32) -> f32 { W.to_f32() * 0.5 + (x - 134.0) * p.wide * SCALE }
+priv fn Place.y(p: Place, y: f32) -> f32 { FLOOR_PX + (y - FLOOR_Y) * p.tall * SCALE - p.lift }
+
+priv fn place(t: f32) -> Place {
+    let fall = way(t, 0.0, LAND)
+    let since = std.num.max(t - LAND, 0.0)
+    // The impact squashes the body, which swings back.
+    let squash = if t < LAND { 0.0 - 0.16 * fall } else { 0.34 * (0.0 - 6.5 * since).exp() * (since * 17.0).cos() }
+    // Then the whale floats.
+    let float = 5.0 * way(t, 1.4, 1.2) * (1.0 - ((t - 1.4) * 1.5).cos()) * 0.5
+    Place { wide: 1.0 + squash * 0.8, tall: 1.0 - squash, lift: (1.0 - fall * fall) * 230.0 + float }
+}
+
+/// Light on the floor below the whale. It narrows while the whale is up.
+priv fn floor(mut out: [u8], p: Place, t: f32) {
+    let near = way(t, LAND - 0.1, 0.4)
+    let r = (92.0 - p.lift * 2.0) * near
+    if r <= 4.0 { return }
+    for y in 178..H {
+        for x in 0..W {
+            let dx = (x.to_f32() - W.to_f32() * 0.47) / r
+            let dy = (y.to_f32() - 190.0) / 11.0
+            let far = dx * dx + dy * dy
+            if (1.0 - far) * 0.8 > grain(x, y) { put(mut out, x, y, if far < 0.3 { INKS[1] } else { INKS[0] }) }
+        }
+    }
+}
+
+priv fn spray(mut out: [u8], t: f32) {
+    let s = t - LAND
+    if s <= 0.0 { return }
+    for (vx, vy, size) in SPRAY {
+        let up = vy * s - 420.0 * s * s
+        if up > 0.0 { disc(mut out, 104.0 + vx * s, FLOOR_PX - up, size, INKS[3]) }
+    }
+}
+
+/// The outline between drop, 0, and whale, 1, filled row by row and lit from above on the left.
+priv fn body(mut out: [u8], p: Place, m: f32) {
+    let xs: [f32; 96] = [0.0; 96]
+    let ys: [f32; 96] = [0.0; 96]
+    for i in 0..96 {
+        xs[i] = p.x(lerp(hemopod.splash_shape.DROP_X[i], hemopod.splash_shape.WHALE_X[i], m))
+        ys[i] = p.y(lerp(hemopod.splash_shape.DROP_Y[i], hemopod.splash_shape.WHALE_Y[i], m))
+    }
+    let (mx, my) = (p.x(lerp(122.0, 116.0, m)), p.y(lerp(146.0, 146.0, m)))
+    let (rx, ry) = (lerp(58.0, 92.0, m) * SCALE, lerp(60.0, 66.0, m) * SCALE)
+    for y in 0..H {
+        let row = y.to_f32() + 0.5
+        let cuts: Vec<f32> = []
+        for i in 0..96 {
+            let j = (i + 1) % 96
+            if (ys[i] <= row) == (ys[j] <= row) { continue }
+            cuts.push(xs[i] + (row - ys[i]) / (ys[j] - ys[i]) * (xs[j] - xs[i]))
+        }
+        cuts.sort_by { (a: f32, b: f32) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        for k in 0..cuts.len() / 2 {
+            for x in (cuts[k * 2] + 0.5).to_i32()..(cuts[k * 2 + 1] + 0.5).to_i32() {
+                let (nx, ny) = ((x.to_f32() - mx) / rx, (row - my) / ry)
+                let deep = std.num.max(1.0 - nx * nx - ny * ny, 0.06).sqrt()
+                let light = 0.34 + 0.44 * deep - 0.30 * ny - 0.16 * nx
+                put(mut out, x, y, shade(clamp(light, 0.16, 0.86), x, y))
+            }
+        }
+    }
+}
+
+/// The heartbeat. It draws itself once, then a light runs along it again and again.
+priv fn heartbeat(mut out: [u8], p: Place, t: f32) {
+    let done = way(t, PULSE, 0.55)
+    if done <= 0.0 { return }
+    let lens: [f32; 5] = [0.0; 5]
+    let total: f32 = 0.0
+    for i in 0..5 {
+        let (dx, dy) = (BEAT_X[i + 1] - BEAT_X[i], BEAT_Y[i + 1] - BEAT_Y[i])
+        lens[i] = (dx * dx + dy * dy).sqrt()
+        total = total + lens[i]
+    }
+    let since = std.num.max(t - PULSE - 0.55, 0.0) / SWEEP_S
+    let head = (since - since.floor()) * total
+    let from: f32 = 0.0
+    for i in 0..5 {
+        let steps = (lens[i] * 1.5).to_u64()
+        for k in 0..=steps {
+            let part = k.to_f32() / steps.to_f32()
+            let along = from + part * lens[i]
+            if along > total * done { return }
+            let behind = if along <= head { head - along } else { head - along + total }
+            let lit = if since > 0.0 { behind / total < 0.72 } else { true }
+            disc(mut out, p.x(lerp(BEAT_X[i], BEAT_X[i + 1], part)), p.y(lerp(BEAT_Y[i], BEAT_Y[i + 1], part)), 4.6, if lit { WHITE } else { PALE })
+        }
+        from = from + lens[i]
+    }
+}
+
+/// The three cells of the spout, each a square with cut corners.
+priv fn cells(mut out: [u8], p: Place, t: f32) {
+    for i in 0..3 {
+        let x = way(t, CELLS + i.to_f32() * 0.09, 0.34)
+        if x <= 0.0 { continue }
+        let grown = spring_out(x)
+        let bob = 2.4 * way(t, 1.8, 1.0) * (t * 2.1 + i.to_f32() * 2.0).sin()
+        let (cx, cy) = (p.x(CELL_X[i]), p.y(lerp(92.0, CELL_Y[i], grown)) + bob)
+        let half = 9.0 * grown
+        for py in (cy - half).to_i32()..(cy + half).to_i32() {
+            for px in (cx - half).to_i32()..(cx + half).to_i32() {
+                let (dx, dy) = ((px.to_f32() + 0.5 - cx).abs(), (py.to_f32() + 0.5 - cy).abs())
+                if dx + dy > half * 2.0 - 3.0 { continue }
+                let low = (py.to_f32() - cy + half) / (half * 2.0)
+                put(mut out, px, py, if low > 0.55 + grain(px, py) * 0.7 { INKS[4] } else { PALE })
+            }
+        }
+    }
+}
+
+/// Draws the picture at `t` seconds into W by H pixels of RGBA. False when `out` is too small.
+pub fn draw(t: f32, mut out: [u8]) -> bool {
+    if out.len() < (W * H * 4).to_u64() { return false }
+    for i in 0..out.len() { out[i] = 0 }
+    let p = place(t)
+    floor(mut out, p, t)
+    spray(mut out, t)
+    body(mut out, p, if t <= LAND + 0.04 { 0.0 } else { spring_out(way(t, LAND + 0.04, 0.48)) })
+    if t > EYE { disc(mut out, p.x(62.0), p.y(138.0), 7.2 * spring_out(way(t, EYE, 0.25)), GROUND) }
+    heartbeat(mut out, p, t)
+    cells(mut out, p, t)
+    true
+}
+
+@export("whale_frame") pub fn frame(t: f32, mut out: [u8]) -> u32 { if draw(t, mut out) { 1 } else { 0 } }

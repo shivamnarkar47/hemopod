@@ -1,0 +1,52 @@
+// [INPUT]: depends on nothing
+// [OUTPUT]: provides esc(text), blood(source): Blood code as coloured HTML
+// [POS]: text to HTML for page.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.site.html
+
+/// `s` as text or as the value of an attribute.
+pub fn esc(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+priv const WORDS: [str; 14] = ["pub", "priv", "fn", "let", "match", "if", "else", "return", "for", "in", "needs", "fails", "const", "struct"]
+
+priv fn is_word(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 }
+
+priv fn class_of(word: str) -> str {
+    for w in WORDS { if w == word { return "k" } }
+    let first = word.byte(0)
+    if first >= 65 && first <= 90 { "t" } else { "" }
+}
+
+priv fn span(mut out: str, class: str, text: str) {
+    if class.is_empty() { out.push(esc(text)) } else { out.push("<span class=\"${class}\">${esc(text)}</span>") }
+}
+
+/// Colours comments, strings, words of the language, types and signs.
+pub fn blood(code: str) -> str {
+    let out = ""
+    let n = code.len()
+    let i: u64 = 0
+    while i < n {
+        let from = i
+        let b = code.byte(i)
+        if b == 47 && i + 1 < n && code.byte(i + 1) == 47 {
+            while i < n && code.byte(i) != 10 { i = i + 1 }
+            span(mut out, "c", code[from..i].clone())
+        } else if b == 34 || (b == 114 && i + 1 < n && code.byte(i + 1) == 34) {
+            let raw = b == 114
+            i = i + (if raw { 2 } else { 1 })
+            while i < n && code.byte(i) != 34 { i = i + (if !raw && code.byte(i) == 92 { 2 } else { 1 }) }
+            i = std.num.min(i + 1, n)
+            span(mut out, "s", code[from..i].clone())
+        } else if is_word(b) {
+            while i < n && is_word(code.byte(i)) { i = i + 1 }
+            let word = code[from..i].clone()
+            span(mut out, class_of(word), word)
+        } else {
+            while i < n && !is_word(code.byte(i)) && code.byte(i) != 34 && code.byte(i) != 47 { i = i + 1 }
+            if i == from { i = i + 1 }
+            span(mut out, "p", code[from..i].clone())
+        }
+    }
+    out
+}

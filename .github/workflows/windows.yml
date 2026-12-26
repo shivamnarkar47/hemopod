@@ -1,0 +1,171 @@
+# [INPUT]: depends on dev.ps1; win/; fake/; site/; package.blood; the disk image that macos.yml adds to a release
+# [OUTPUT]: provides the Windows checks, setup.exe and the website, and on a tag puts both out
+# [POS]: Windows counterpart of macos.yml. The website goes out here because dev.ps1 builds it.
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
+name: Windows
+
+on:
+  push:
+    branches: ['**', '!gh-pages']
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+  # By hand on main: publishes the website again, for changes to its words.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tag equals the version in package.blood
+        id: version
+        shell: bash
+        run: |
+          version=$(sh mac/version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "$version" ] || { echo "::error::tag $GITHUB_REF_NAME, package.blood $version"; exit 1; }
+
+      - name: Cache the Blood download
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/blood-download
+          key: blood-download-${{ hashFiles('win/install-blood.ps1') }}
+
+      - name: Cache the Blood packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/blood/pkgs
+          key: blood-pkgs-windows-${{ hashFiles('package.lock') }}
+
+      - name: Install Blood
+        id: blood
+        run: |
+          win\install-blood.ps1 "$HOME\blood-download"
+          & "$env:LOCALAPPDATA\Programs\Blood\bin\blood.exe" pkg fetch
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          git diff --exit-code package.lock
+
+      # Each step runs even if an earlier one failed, so one run shows every problem.
+      - name: Check
+        run: .\dev.ps1 check
+      - name: Test
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: .\dev.ps1 test
+      - name: End-to-end checks
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: .\dev.ps1 e2e
+      - name: Website
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: .\dev.ps1 site
+      - name: Setup
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: .\dev.ps1 setup
+
+      # From here on only if everything above passed.
+      - name: Install, open and remove Hemopod
+        run: win\smoke.ps1 dist\setup.exe
+      - name: Keep the setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup
+          path: dist/setup.exe
+          if-no-files-found: error
+      - name: Keep the website
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: dist/site
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: setup
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --title "Hemopod $tag" --notes '' ||
+              gh release view "$tag" >/dev/null # Someone else made it in the meantime.
+          fi
+          # A setup that someone attached by hand stays as it is.
+          if gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx setup.exe; then
+            echo "::notice::release $tag already has a setup.exe; the one built here was not attached"
+          else
+            gh release upload "$tag" setup.exe
+          fi
+
+  website:
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    needs: [build, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    concurrency:
+      group: website
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: finished
+      # The page links to both files, and macos.yml adds its own in its own time.
+      - name: Wait for both downloads
+        run: |
+          for _ in $(seq 60); do
+            names=$(gh release view "$VERSION" --json assets --jq '.assets[].name' || true)
+            if grep -qx setup.exe <<<"$names" && grep -qx "Hemopod-$VERSION-macos-arm64.dmg" <<<"$names"; then exit 0; fi
+            sleep 20
+          done
+          echo "::error::release $VERSION still lacks a download, so the website stays as it was. Run this job again once both are there."
+          exit 1
+      - name: Publish, if this is the newest release
+        run: |
+          latest=$(gh release view --json tagName --jq .tagName)
+          if [ "$latest" != "$VERSION" ]; then
+            echo "::notice::the newest release is $latest, not $VERSION; the website stays as it is"
+            exit 0
+          fi
+          git config --global credential.https://github.com.helper '!gh auth git-credential'
+          sh site/publish.sh finished "https://github.com/$GH_REPO.git" "$VERSION"
