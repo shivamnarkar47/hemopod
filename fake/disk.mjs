@@ -11,7 +11,7 @@ const hex = (n) => (n * 2654435761 % 4294967296).toString(16).padStart(8, '0').r
 export const id = (n) => `sha256:${hex(n)}`;
 
 const image = (n, tags, mb, sharedMb, days, more = {}) => ({
-  Id: id(n), ParentId: '', RepoTags: tags, RepoDigests: null, Created: now() - days * DAY, Size: mb * MB, SharedSize: sharedMb * MB, Labels: null, Containers: 0, ...more,
+  Id: id(n), ParentId: '', RepoTags: tags, RepoDigests: null, Created: now() - days * DAY, Size: Math.round(mb * MB), SharedSize: sharedMb * MB, Labels: null, Containers: 0, ...more,
 });
 const volume = (Name, mb, days, labels = null, more = {}) => ({
   Name, Driver: 'local', Scope: 'local', Mountpoint: `/var/lib/docker/volumes/${Name}/_data`, Options: null, Labels: labels,
