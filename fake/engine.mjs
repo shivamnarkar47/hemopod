@@ -69,7 +69,7 @@ export const frame = (stream, text) => {
 
 const reply = (code, type, body) => {
   const b = Buffer.isBuffer(body) ? body : Buffer.from(body);
-  return Buffer.concat([Buffer.from(`HTTP/1.0 ${code} X\r\nContent-Type: ${type}\r\n\r\n`), b]);
+  return Buffer.concat([Buffer.from(`HTTP/1.0 ${code} X\r\nContent-Type: ${type}\r\nDate: ${new Date().toUTCString()}\r\n\r\n`), b]);
 };
 const json = (code, value) => reply(code, 'application/json', JSON.stringify(value));
 
@@ -97,8 +97,10 @@ const clear = (place) => new Promise((ok) => {
  */
 export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {} } = {}) {
   const { place, host } = placeOf(name);
-  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0, question: null, answers: [] };
+  const state = { mode, stopMs, rows: mode === 'demo' ? crowd() : containers(), calls: [], ticks: 0, question: null, answers: [], events: [] };
   const open = new Set();
+
+  const happen = (row, Action, more = {}) => state.events.push({ Type: 'container', Action, Actor: { ID: row.Id, Attributes: { name: row.Names[0].slice(1), ...row.Labels, ...more } }, time: Math.floor(Date.now() / 1000) });
 
   const answer = async (method, url, sock, body) => {
     state.calls.push(`${method} ${url}`);
@@ -120,6 +122,21 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
     if (url === '/error') return sock.end(json(200, state.question));
     if (url === '/action') { state.answers.push(JSON.parse(body)); return sock.end(reply(200, 'text/plain', '')); }
 
+    if (url.startsWith('/events')) {
+      const q = new URL(url, 'http://x').searchParams;
+      const some = state.events.filter((e) => e.time >= Number(q.get('since')) && e.time <= Number(q.get('until')));
+      return sock.end(reply(200, 'application/json', some.map((e) => JSON.stringify(e) + '\n').join('')));
+    }
+    // Not of Docker: POST /fake/die/ID/CODE ends a container as a crash does.
+    if (url.startsWith('/fake/die/')) {
+      const [, , , whom, code] = url.split('/');
+      const row = state.rows.find((c) => c.Id === whom);
+      row.State = 'exited';
+      row.Status = `Exited (${code}) 1 second ago`;
+      happen(row, 'die', { exitCode: code });
+      return sock.end(reply(200, 'text/plain', ''));
+    }
+
     const [, , cid, verb] = url.split('?')[0].split('/');
     const row = state.rows.find((c) => c.Id === cid);
     if (!row) return sock.end(json(404, { message: `No such container: ${cid.slice(0, 12)}` }));
@@ -139,6 +156,7 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
     const want = verb === 'stop' ? 'exited' : 'running';
     if (verb !== 'restart' && row.State === want) return sock.end(Buffer.from('HTTP/1.0 304 Not Modified\r\n\r\n'));
     await new Promise((r) => setTimeout(r, state.stopMs));
+    if (verb !== 'start' && row.State === 'running') { happen(row, 'kill', { signal: '15' }); happen(row, 'stop'); happen(row, 'die', { exitCode: '143' }); }
     row.State = want;
     row.Status = want === 'running' ? 'Up 1 second' : 'Exited (0) 1 second ago';
     return sock.end(Buffer.from('HTTP/1.0 204 No Content\r\n\r\n'));

@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.docker (Container, Act); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line
-// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id)
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), picked_row(state), gauge_of(state, id), rest(state), wake(state)
 // [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
@@ -200,6 +200,8 @@ pub struct State {
 
     /// Work the caller takes out and hands to the background.
     pub jobs: Vec<Job> = []
+    /// There is no window, so nothing is measured.
+    pub resting: bool = false
 }
 
 // ----------------------------------------------------------------------------
@@ -485,6 +487,7 @@ priv fn follow(mut s: State) {
 
 /// Asks for new measurements when the running containers changed, and forgets those of the others.
 priv fn remeasure(mut s: State) {
+    if s.resting { return }
     let ids: Vec<str> = []
     let kept: Vec<Gauge> = []
     let changed = false
@@ -502,6 +505,27 @@ priv fn remeasure(mut s: State) {
     if !changed && kept.len() == s.gauges.len() { return }
     s.gauges = kept
     s.jobs.push(.Measure(ids))
+}
+
+/// The window goes away: ends its page, its question and every measurement.
+pub fn rest(mut s: State) {
+    if s.open { close(mut s) }
+    s.asking = false
+    // A window that opens later goes straight to the page, and a notice was seen or comes as a notification.
+    s.splash = SPLASH_S
+    s.noticed = false
+    s.resting = true
+    s.gauges = []
+    s.jobs.push(.Measure([]))
+}
+
+/// The window comes back. The graphs start anew, because nothing was measured in between.
+pub fn wake(mut s: State) {
+    s.resting = false
+    s.pc_cpu = Series {}
+    s.pc_memory = Series {}
+    s.jobs.push(.Poll)
+    remeasure(mut s)
 }
 
 /// Takes in `news`. Returns false when nothing on screen changes.

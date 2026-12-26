@@ -13,6 +13,7 @@ directory:
   icon/: the app icon (large.svg, small.svg -> make.ps1 -> hemopod.ico, preview.png), embed.ps1, which puts it into the exe, and shape.mjs, which turns the whale into splash_shape.blood
   mac/: Hemopod.app and its disk image for macOS (Info.plist, icon.swift, bundle.sh), the install of Blood on a runner, and the launch check (smoke.sh, window.swift)
   .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release
+  tray/: the icon in the notification area in C (win.c), and its empty stand-in for macOS (mac.c)
   fake/: stand-in Docker engine and the end-to-end checks that use it
   docs/: screenshots of README.md, taken against the fake engine
 
@@ -37,6 +38,13 @@ members:
   wire.blood: one request over the local transport of the system; limits
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation
   usock.blood: the same over a unix socket, for macOS
+  tray.blood: the icon of tray/ for Blood; one instance per engine, menu, notifications
+  resident.blood: what goes on beside the window; icon, notifications, whether a closed window ends the program
+  menu.blood: lines of the icon's menu; pure
+  alerts.blood: which ends of containers are worth a notification, and its words; pure
+  events.blood: reads the engine's events every 2 s, or 4 s without a window
+  settings.blood: settings.json in %LOCALAPPDATA%\hemopod
+  alerts_tests.blood: crash, stop, loop, gathering and repeat tests
   probe.blood: console entry `hemopod.probe.main`; list, logs ID, stats ID, start|stop|restart ID
   board_tests.blood: column, section height and tile place tests
   desktop_tests.blood: client places and refusal wording tests

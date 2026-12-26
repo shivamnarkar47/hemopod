@@ -12,8 +12,18 @@ Package {
             "GetSystemTimes", "GlobalMemoryStatusEx", "GetDiskFreeSpaceExW", "GetActiveProcessorCount",
             "ShellExecuteW", "GetFileAttributesW",
             "FindWindowExW", "GetWindowThreadProcessId", "GetCurrentThreadId", "GetModuleHandleW", "GetSystemMetrics", "LoadImageW", "SendMessageW", "SystemParametersInfoW", "DwmSetWindowAttribute",
-            "mach_host_self", "host_statistics", "host_statistics64", "sysconf", "statfs"
+            "mach_host_self", "host_statistics", "host_statistics64", "sysconf", "statfs",
+            "hemopod_tray_claim", "hemopod_tray_open", "hemopod_tray_ready", "hemopod_tray_menu_begin", "hemopod_tray_menu_item", "hemopod_tray_menu_end",
+            "hemopod_tray_say", "hemopod_tray_next", "hemopod_tray_wait", "hemopod_tray_front", "hemopod_tray_close"
         ]
-        windows: Link { libs: ["shell32", "user32", "dwmapi"] }
+        windows: Link {
+            c_sources: ["tray/win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE"]
+            libs: ["shell32", "user32", "dwmapi"]
+        }
+        macos: Link {
+            c_sources: ["tray/mac.c"]
+            c_flags: ["-std=c23"]
+        }
     }
 }

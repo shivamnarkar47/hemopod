@@ -1,0 +1,90 @@
+// [INPUT]: depends on hemopod.tray; hemopod.menu; hemopod.alerts; hemopod.events.Sign; hemopod.settings; hemopod.model
+// [OUTPUT]: provides Resident, open(folder), turn(resident, state, signs), may_stay(resident), hide(resident, state), serve(resident, state)
+// [POS]: what hemopod does beside its window: the icon and its menu, the notifications, and whether a closed window ends the program. main.blood calls it on the window thread.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.resident
+
+priv const STAYS: str = if std.os.target() is .MacOs { "Its icon stays in the menu bar" } else { "Its icon stays in the notification area" }
+
+pub struct Resident {
+    folder: str
+    settings: hemopod.settings.Settings
+    watch: hemopod.alerts.Watch
+    /// The menu as it was last given to the system.
+    tip: str = ""
+    items: Vec<hemopod.menu.Item> = []
+    /// The user wants the window, or something only the window can show.
+    pub wanted: bool = false
+    pub quit: bool = false
+    /// Messages of the menu for `hemopod.model.update`. The caller takes them out.
+    pub msgs: Vec<hemopod.model.Msg> = []
+}
+
+/// `folder` is where the settings are, from `hemopod.settings.folder_on`.
+pub fn open(folder: str) -> Resident needs { std.sys.Fs } {
+    Resident { folder: folder.clone(), settings: hemopod.settings.load(folder), watch: hemopod.alerts.new() }
+}
+
+priv fn save(r: Resident) needs { std.sys.Fs } {
+    // A folder that takes no file costs only the memory of the choice.
+    let _ = hemopod.settings.save(r.folder, r.settings)
+}
+
+priv fn obey(mut r: Resident, o: hemopod.menu.Order) needs { std.sys.Fs } {
+    match o {
+        .Quit => r.quit = true
+        .Keep => {
+            r.settings.keep = !r.settings.keep
+            save(r)
+        }
+        _ => {
+            for m in hemopod.menu.msgs(o) { r.msgs.push(m.clone()) }
+            if hemopod.menu.needs_window(o) { r.wanted = true }
+        }
+    }
+}
+
+/// One look at the engine's signs, the icon and the menu. Call it after the news went into `s`.
+pub fn turn(mut r: Resident, mut s: hemopod.model.State, signs: std.sync.Channel<hemopod.events.Sign>) needs { hemopod.tray.Bar, std.sys.Fs, std.sys.Clock } {
+    while move signs.try_recv() is .Ok(sign) {
+        // The list then shows the change at once, however seldom it is read otherwise.
+        if sign is .Seen(events) && events.len() > 0 { s.jobs.push(.Poll) }
+        if hemopod.alerts.take(mut r.watch, sign, std.sys.Clock.now() / 1_000_000) is .Some(note) { hemopod.tray.say(note.title, note.text, note.key) }
+    }
+    loop {
+        let o = hemopod.tray.next()
+        if o is .Nothing { break }
+        obey(mut r, o)
+    }
+    let tip = hemopod.menu.tip(s, r.watch)
+    let items = hemopod.menu.items(s, r.watch, r.settings.keep)
+    if tip != r.tip || items != r.items {
+        hemopod.tray.show_menu(tip, items)
+        r.tip = tip
+        r.items = move items
+    }
+}
+
+/// True when the program goes on after its window closed.
+pub fn may_stay(r: Resident) -> bool needs { hemopod.tray.Bar } { !r.quit && r.settings.keep && hemopod.tray.ready() }
+
+/// The window is gone and the icon stays.
+pub fn hide(mut r: Resident, mut s: hemopod.model.State) needs { hemopod.tray.Bar, std.sys.Fs } {
+    hemopod.model.rest(mut s)
+    hemopod.tray.front(false)
+    r.wanted = false
+    if r.settings.told { return }
+    hemopod.tray.say("Hemopod keeps watching", "${STAYS} and tells you when a container crashes. Its menu can turn this off.", 0)
+    r.settings.told = true
+    save(r)
+}
+
+/// Without a window: carries out what needs none, and tells what failed.
+pub fn serve(mut r: Resident, mut s: hemopod.model.State) needs { hemopod.tray.Bar } {
+    if r.wanted { return }
+    for m in move std.mem.take(mut r.msgs) { hemopod.model.update(mut s, m) }
+    if s.noticed {
+        hemopod.tray.say("Hemopod", std.text.join(s.notices, ". "), 0)
+        s.noticed = false
+    }
+}

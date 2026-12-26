@@ -142,6 +142,8 @@ pub struct Reply {
     /// The Content-Type value, or "".
     pub kind: str
     pub body: std.bytes.Bytes
+    /// The Date value, or "".
+    pub date: str
 }
 
 priv fn head_end(raw: [u8]) -> Option<u64> {
@@ -179,7 +181,7 @@ pub fn reply_of(raw: std.bytes.Bytes) -> Reply fails { Error } {
     if code != 304 && (code < 200 || code > 299) { fail .Status { code, body: body.into_str_lossy() } }
     let promised = std.num.parse_u64(header_of(lines, "content-length")) ?? 0
     if code != 304 && body.len() < promised { fail .Reply("cut short at ${body.len()} of ${promised} bytes") }
-    Reply { kind: header_of(lines, "content-type"), body }
+    Reply { kind: header_of(lines, "content-type"), body, date: header_of(lines, "date") }
 }
 
 // ----------------------------------------------------------------------------
