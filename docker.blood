@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.wire.exchange; hemopod.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
-// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, Error, Meter, places(), places_on(), usual_places(), list(), awake(), act(), tail(), meter(), cores_between()
+// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, Error, Meter, places(), places_on(), usual_places(), list(), awake(), act(), tail(), meter(), cores_between(), Life, look()
 // [POS]: Docker Engine API client of hemopod. work.blood calls it from background tasks. It draws nothing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.docker
@@ -206,6 +206,12 @@ pub struct Container {
     /// The engine status text, such as "Up 2 hours".
     pub status: str
     pub ports: Vec<Port>
+    /// The Compose service, or "".
+    pub service: str = ""
+    /// `compose run` made it for one command.
+    pub once: bool = false
+    /// The services it needs, as Compose writes them. See hemopod.order.needs_of.
+    pub depends_on: str = ""
 }
 
 /// The API object. The engine is written in Go and encodes an empty list or map as null.
@@ -228,10 +234,12 @@ priv fn name_of(w: Wire) -> str {
     if n.starts_with("/") { n[1..n.len()].clone() } else { n }
 }
 
-priv fn project_of(w: Wire) -> str {
+priv fn label_of(w: Wire, name: str) -> Option<str> {
     let labels = w.labels.clone() ?? Map.new<str, str>()
-    labels.lookup("com.docker.compose.project") ?? "standalone"
+    labels.lookup("com.docker.compose.${name}")
 }
+
+priv fn project_of(w: Wire) -> str { label_of(w, "project") ?? "standalone" }
 
 /// The published ports in a fixed order. The engine changes the order between replies.
 priv fn ports_of(w: Wire) -> Vec<Port> {
@@ -248,6 +256,7 @@ priv fn container_of(w: Wire) -> Container {
     Container {
         id: w.id.clone(), name: name_of(w), project: project_of(w), image: w.image.clone()
         state: w.state.clone(), status: w.status.clone(), ports: ports_of(w)
+        service: label_of(w, "service") ?? "", once: label_of(w, "oneoff") == .Some("True"), depends_on: label_of(w, "depends_on") ?? ""
     }
 }
 
@@ -267,6 +276,67 @@ pub fn list() -> Vec<Container> from {} needs { Engine } fails { Error } {
     for w in wire { all.push(container_of(w)) }
     all.sort_by { a, b => "${a.project}/${a.name}".cmp("${b.project}/${b.name}") }
     all
+}
+
+// ----------------------------------------------------------------------------
+// The state of one container
+// ----------------------------------------------------------------------------
+
+/// Where a container is, as far as those that wait for it care.
+@derive(Copy, Eq, Show)
+pub enum Life {
+    /// Not read yet.
+    Unknown
+    /// It never ran.
+    Fresh
+    /// It runs and has no health check.
+    Up
+    /// It runs, and its health check has not decided yet.
+    Starting
+    Healthy
+    Unhealthy
+    Restarting
+    /// It ran and ended with this exit code.
+    Ended(i64)
+    Gone
+}
+
+@derive(std.Json)
+priv struct WireHealth { @std.Json(rename: "Status") status: str = "" }
+
+@derive(std.Json)
+priv struct WireState {
+    @std.Json(rename: "Status") status: str
+    @std.Json(rename: "ExitCode") code: i64 = 0
+    @std.Json(rename: "Health") health: Option<WireHealth> = .None
+}
+
+@derive(std.Json)
+priv struct WireLook { @std.Json(rename: "State") state: WireState }
+
+priv fn life_of(w: WireState) -> Life {
+    if w.status == "created" { return .Fresh }
+    if w.status == "restarting" { return .Restarting }
+    if w.status == "removing" { return .Gone }
+    // A dead container could not be removed whole. Its exit code says nothing.
+    if w.status == "dead" { return .Ended(if w.code == 0 { 1 } else { w.code }) }
+    if w.status == "exited" { return .Ended(w.code) }
+    if w.status != "running" && w.status != "paused" { return .Unknown }
+    let .Some(h) = w.health else { return .Up }
+    if h.status == "healthy" { .Healthy } else if h.status == "unhealthy" { .Unhealthy } else if h.status == "starting" { .Starting } else { .Up }
+}
+
+/// The state of container `id` now. The list gives exit codes and health only inside a sentence.
+pub fn look(id: str) -> Life needs { Engine } fails { Error } {
+    let reply = try { reply_of(Engine.call("GET", "/containers/${id}/json", "", SHORT_LIMIT)?)? } catch {
+        Error.Status { code, body } => { if code == 404 { return .Gone }; fail .Status { code, body } }
+        e => fail e
+    }
+    let body = reply.body.into_str_lossy()
+    let w = try { std.json.decode<WireLook>(body)? } catch {
+        std.json.Bad { field, expected, found, .. } => fail .Reply("container state: field ${field ?? "?"} wants ${expected}, found ${found}")
+    }
+    life_of(w.state)
 }
 
 // ----------------------------------------------------------------------------
