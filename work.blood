@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks
-// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine
+// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
+// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop
 // [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.work
@@ -23,7 +23,7 @@ pub struct Deed {
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, move job: hemopod.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, move job: hemopod.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
         .Watch(id) => { let _ = watch.try_send(move id) }
@@ -35,6 +35,7 @@ pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds:
         .Engine(turn) => { let _ = turns.try_send(turn) }
         .Measure(ids) => { let _ = targets.try_send(move ids) }
         .Order(round) => { let _ = calls.try_send(.Begin(move round)) }
+        .Clean(chore) => { let _ = chores.try_send(move chore) }
     }
 }
 
@@ -215,5 +216,54 @@ pub fn turn_loop(news: std.sync.Channel<hemopod.model.News>, turns: std.sync.Cha
         let turn = try { turns.recv()? } catch { std.sync.ChannelClosed {} => return }
         let why = try { turned(root, turn)? } catch { std.tasks.Cancelled {} => return }
         if news.send(.Turned { turn, why }).is_err() { return }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Disk cleanup
+// ----------------------------------------------------------------------------
+
+/// What came first: the end of the read, or the next chore.
+priv enum First {
+    Found(hemopod.disk.Found)
+    Next(hemopod.disk.Chore)
+    Quit
+}
+
+priv fn scanned() -> First needs { hemopod.docker.Engine, std.sys.Clock } {
+    try { .Found(.Scanned(hemopod.disk.scan()?)) } catch { e => .Found(.ScanFailed(e.words())) }
+}
+
+priv fn next_chore(chores: std.sync.Channel<hemopod.disk.Chore>) -> First {
+    try { .Next(chores.recv()?) } catch { std.sync.ChannelClosed {} => .Quit }
+}
+
+/// Reads what Docker takes up, and deletes one thing after the other. Any new chore ends a read that still runs:
+/// this is how leaving the page cancels it. A delete always runs to its end.
+pub fn clean_loop(news: std.sync.Channel<hemopod.model.News>, chores: std.sync.Channel<hemopod.disk.Chore>)
+    needs { hemopod.docker.Engine, std.sys.Clock, std.tasks.Tasks }
+{
+    let first = next_chore(chores)
+    loop {
+        let .Next(chore) = move first else { return }
+        let found: Option<hemopod.disk.Found> = .None
+        match move chore {
+            .Leave => {}
+            .Scan => {
+                let won = race { scanned(), next_chore(chores) }
+                match move won {
+                    .Found(f) => { found = .Some(move f) }
+                    .Next(c) => { first = .Next(move c); continue }
+                    .Quit => return
+                }
+            }
+            .ClearCache => {
+                found = .Some(try { .Done { why: "", freed: .Some(hemopod.disk.clear_cache()?) } } catch { e => .Done { why: e.words(), freed: .None } })
+            }
+            .DropImage(t) => { found = .Some(.Done { why: hemopod.disk.remove_image(t), freed: .None }) }
+            .DropVolume(t) => { found = .Some(.Done { why: hemopod.disk.remove_volume(t), freed: .None }) }
+        }
+        if move found is .Some(f) { if news.send(.Disk(move f)).is_err() { return } }
+        first = next_chore(chores)
     }
 }

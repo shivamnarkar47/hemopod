@@ -20,6 +20,7 @@ fn window(
     targets: std.sync.Channel<Vec<str>>,
     turns: std.sync.Channel<hemopod.desktop.Turn>,
     calls: std.sync.Channel<hemopod.round.Call>,
+    chores: std.sync.Channel<hemopod.disk.Chore>,
     local: bool,
 ) -> u8 needs { ui.WindowHost, std.sys.Clock, hemopod.badge.Desk } {
     // Someone who turned animations off in Windows goes straight to the page.
@@ -36,8 +37,10 @@ fn window(
         { _w, s, mut v => hemopod.view.draw(s, mut v) },
         { mut s, move msg, mut c =>
             let asked = s.asking
+            let checked = s.clean.asking
             hemopod.model.update(mut s, msg)
             if s.asking && !asked { c.focus(hemopod.view.cancel_id()) }
+            if s.clean.asking && !checked { c.focus(hemopod.cleanup_view.first_id(s.clean)) }
         }) {
         if phase == STARTING {
             if !r.is_open(ui.app.MAIN) { return 2 }
@@ -50,7 +53,7 @@ fn window(
         r.set_idle_wait_ms(if changed { SPLASH_MS } else { LOOK_MS })
         while move news.try_recv() is .Ok(found) { if hemopod.model.apply(mut s, move found) { changed = true } }
         if changed { r.invalidate(ui.app.MAIN) }
-        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, move job) }
+        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, move job) }
     }
     0
 }
@@ -82,6 +85,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         let turns = std.sync.Channel.unbounded<hemopod.desktop.Turn>()
         let calls = std.sync.Channel.unbounded<hemopod.round.Call>()
         let steps = std.sync.Channel.unbounded<hemopod.round.Step>()
+        let chores = std.sync.Channel.unbounded<hemopod.disk.Chore>()
         let code = scope {
             let polls = fork { hemopod.work.poll_loop(news, poke) }
             let logs = fork { hemopod.work.log_loop(news, watch) }
@@ -97,7 +101,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let crew1 = fork { hemopod.round.crew_loop(news, calls, steps) }
             let crew2 = fork { hemopod.round.crew_loop(news, calls, steps) }
             let crew3 = fork { hemopod.round.crew_loop(news, calls, steps) }
-            let code = window(news, poke, watch, deeds, targets, turns, calls, local)
+            let cleaner = fork { hemopod.work.clean_loop(news, chores) }
+            let code = window(news, poke, watch, deeds, targets, turns, calls, chores, local)
             // Closed channels end the loops, and cancelling ends a request they still wait for.
             poke.close()
             watch.close()
@@ -106,6 +111,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             turns.close()
             calls.close()
             steps.close()
+            chores.close()
             news.close()
             std.tasks.scope_token().cancel()
             std.tasks.Task.join_ok(move polls)
@@ -120,6 +126,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             std.tasks.Task.join_ok(move crew1)
             std.tasks.Task.join_ok(move crew2)
             std.tasks.Task.join_ok(move crew3)
+            std.tasks.Task.join_ok(move cleaner)
             code
         }
         std.sync.Channel.release(move news)
@@ -130,6 +137,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         std.sync.Channel.release(move turns)
         std.sync.Channel.release(move calls)
         std.sync.Channel.release(move steps)
+        std.sync.Channel.release(move chores)
         code
     }
 }

@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line
+// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line; hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found)
 // [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id)
 // [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -20,7 +20,7 @@ priv const TICK_MOST_S: f32 = 0.05
 
 /// The parts of the window that scroll.
 @derive(Copy, Eq)
-pub enum Pane { Home, Rail, Log }
+pub enum Pane { Home, Rail, Log, Clean, CleanAsk }
 
 @derive(Copy, Eq)
 pub enum Graph { PcCpu, PcMemory, BoxCpu, BoxMemory }
@@ -57,6 +57,8 @@ pub enum Msg {
     Dismiss
     /// Ends the splash early.
     Skip
+    /// Something on the cleanup page.
+    Clean(hemopod.cleanup.Act)
 }
 
 /// Resource use of one container. `cores` is `.None` until two readings exist.
@@ -81,6 +83,7 @@ pub enum News {
     Sampled { cpu: f32, pc: hemopod.host.Reading }
     /// How the start or stop of a project moves on.
     Ordered(Vec<hemopod.order.Word>)
+    Disk(hemopod.disk.Found)
 }
 
 /// What a background task has to do.
@@ -94,6 +97,7 @@ pub enum Job {
     Measure(Vec<str>)
     /// Starts or stops a project in its order.
     Order(hemopod.order.Round)
+    Clean(hemopod.disk.Chore)
 }
 
 /// A container by its id. The name is for the user only.
@@ -203,6 +207,7 @@ pub struct State {
     /// Points between the log's end and the pane's lower edge. 0 follows new lines.
     pub log_up: f32 = 0.0
     pub look: Option<Peek> = .None
+    pub clean: hemopod.cleanup.Page = hemopod.cleanup.Page {}
 
     /// Work the caller takes out and hands to the background.
     pub jobs: Vec<Job> = []
@@ -386,6 +391,7 @@ priv fn rank(g: Group) -> u64 {
 
 priv fn open(mut s: State, id: str, name: str) {
     s.open = true
+    hemopod.cleanup.leave(mut s.clean)
     s.asking = false
     s.look = .None
     s.log_up = 0.0
@@ -431,8 +437,17 @@ pub fn tick(mut s: State, seconds: f32) -> bool {
     true
 }
 
+/// Hands what the cleanup page wants done to the background.
+priv fn pass_on(mut s: State) { for c in move std.mem.take(mut s.clean.chores) { s.jobs.push(.Clean(move c)) } }
+
 pub fn update(mut s: State, msg: Msg) {
     match msg {
+        .Clean(act) => {
+            // The page grows out of the home page, and only an engine that answers can fill it.
+            if act == .Enter && (s.open || s.asking || !s.loaded) { return }
+            hemopod.cleanup.update(mut s.clean, act)
+            pass_on(mut s)
+        }
         .Close => { if s.open { close(mut s) } }
         .Dismiss => s.noticed = false
         .Skip => s.splash = std.num.max(s.splash, SPLASH_OUT_S)
@@ -443,6 +458,8 @@ pub fn update(mut s: State, msg: Msg) {
                 .Home => s.home_y = to
                 .Rail => s.rail_y = to
                 .Log => s.log_up = to
+                .Clean => s.clean.y = to
+                .CleanAsk => s.clean.ask_y = to
             }
         }
         .Open(key) => {
@@ -450,7 +467,7 @@ pub fn update(mut s: State, msg: Msg) {
                 if key_of(s.rows[i].id) != key { continue }
                 let id = s.rows[i].id.clone()
                 let name = s.rows[i].name.clone()
-                if !s.open || id != s.picked { open(mut s, id, name) }
+                if !s.open || id != s.picked { open(mut s, id, name); pass_on(mut s) }
                 return
             }
         }
@@ -469,7 +486,7 @@ pub fn update(mut s: State, msg: Msg) {
             s.asking = true
         }
         .Do { act, whom } => {
-            if s.asking { return }
+            if s.asking || s.clean.open { return }
             let targets = targets_of(s, act, whom)
             if targets.len() == 0 { return }
             let project = ""
@@ -545,6 +562,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
             s.trouble = ""
             follow(mut s)
             review(mut s)
+            hemopod.cleanup.seen(mut s.clean, s.rows)
             remeasure(mut s)
             true
         }
@@ -557,6 +575,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
                 s.groups = []
                 s.loaded = false
                 if s.open { close(mut s) }
+                hemopod.cleanup.lost(mut s.clean)
                 remeasure(mut s)
             }
             true
@@ -601,6 +620,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
             s.pc = pc
             s.pc_cpu.add(cpu)
             s.pc_memory.add(pc.memory_used.to_f32())
+            let _ = hemopod.cleanup.wait(mut s.clean, SAMPLE_S)
             true
         }
         .Ordered(words) => {
@@ -612,6 +632,11 @@ pub fn apply(mut s: State, move news: News) -> bool {
                 }
             }
             words.len() > 0
+        }
+        .Disk(found) => {
+            let changed = hemopod.cleanup.apply(mut s.clean, move found)
+            pass_on(mut s)
+            changed
         }
     }
 }
