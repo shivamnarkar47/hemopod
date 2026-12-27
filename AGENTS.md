@@ -34,7 +34,7 @@ members:
   parts.blood: spring scroller, graph, meter and buttons that the pages share
   board.blood: geometry of the home page as plain numbers; also gives view.blood the tile a page grows from
   theme.blood: colours, springs and text styles
-  cleanup.blood: state and rules of the cleanup page; nothing chosen by itself, targets fixed when asked, one delete at a time, volumes shown only (Page.volumes_on is off); pure, no I/O
+  cleanup.blood: state and rules of the cleanup page; nothing chosen by itself, targets fixed when asked, one delete at a time, volumes need the word `delete` typed out; pure, no I/O
   cleanup_view.blood: draws that page, which grows from the Disk card, and its question
   disk.blood: what images, volumes and build cache take up, and the only code that deletes; never force, never all, asks the engine again before each delete
   words.blood: percentages, sizes, short container names and ports as text

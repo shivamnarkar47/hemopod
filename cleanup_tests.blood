@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.cleanup; hemopod.disk; hemopod.model
-// [OUTPUT]: provides tests of every rule between a click on the cleanup page and a delete
+// [OUTPUT]: provides tests of every rule between a click on the cleanup page and a delete, including the word for volumes and the refusals
 // [POS]: test sibling of cleanup.blood, and of the cleanup parts of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.cleanup_tests
@@ -27,7 +27,7 @@ priv fn act(mut p: hemopod.cleanup.Page, a: hemopod.cleanup.Act) { hemopod.clean
 
 /// The page with a report, and no work left over.
 priv fn page(tab: hemopod.cleanup.Tab) -> hemopod.cleanup.Page {
-    let p = hemopod.cleanup.Page { volumes_on: true }
+    let p = hemopod.cleanup.Page {}
     act(mut p, .Enter)
     let _ = hemopod.cleanup.apply(mut p, .Scanned(report()))
     act(mut p, .Show(tab))
@@ -103,17 +103,48 @@ test "a barred image or volume cannot be chosen" {
     assert p.volumes.len() == 0 && p.images.len() == 0
 }
 
-test "the window shows volumes and cannot choose or delete them" {
+test "volumes are on by default, but nothing is chosen or deleted on its own" {
+    let p = hemopod.cleanup.Page {}
+    assert p.volumes_on
+    act(mut p, .Enter)
+    let _ = hemopod.cleanup.apply(mut p, .Scanned(report()))
+    p.chores.clear()
+    act(mut p, .Show(.Volumes))
+    assert hemopod.cleanup.can_pick(p) && p.volumes.len() == 0 && !hemopod.cleanup.can_ask(p)
+    act(mut p, .Ask)
+    act(mut p, .Confirm)
+    assert sent(mut p) == "" && !p.asking
+}
+
+test "the window picks a volume and deletes it only after the word" {
     let s = window()
     hemopod.model.update(mut s, .Clean(.Enter))
     let _ = hemopod.model.apply(mut s, .Disk(.Scanned(report())))
     s.jobs.clear()
-    for a in [hemopod.cleanup.Act.Show(.Volumes), .Pick(key("v1")), .Ask, .Type(hemopod.cleanup.pack("delete")), .Confirm] { hemopod.model.update(mut s, .Clean(a)) }
-    assert s.clean.volumes.len() == 0 && !s.clean.asking && !s.clean.running && s.jobs.len() == 0
+    for a in [hemopod.cleanup.Act.Show(.Volumes), .Pick(key("v1")), .Ask] { hemopod.model.update(mut s, .Clean(a)) }
+    assert s.clean.asking && s.clean.plan.volumes.len() == 1 && s.clean.plan.volumes[0].name == "v1" && s.clean.plan.volumes[0].made == "m-v1" && s.jobs.len() == 0
+    hemopod.model.update(mut s, .Clean(.Type(hemopod.cleanup.pack("delet"))))
+    hemopod.model.update(mut s, .Clean(.Confirm))
+    assert s.clean.asking && s.jobs.len() == 0
+    hemopod.model.update(mut s, .Clean(.Type(hemopod.cleanup.pack("delete"))))
+    hemopod.model.update(mut s, .Clean(.Confirm))
+    assert !s.clean.asking && s.clean.running && s.jobs.len() == 1 && s.clean.now == "v1"
+    assert s.jobs[0] is .Clean(.DropVolume(_))
+}
+
+test "with volumes_on off, volumes cannot be chosen or deleted" {
+    let p = hemopod.cleanup.Page { volumes_on: false }
+    act(mut p, .Enter)
+    let _ = hemopod.cleanup.apply(mut p, .Scanned(report()))
+    p.chores.clear()
+    act(mut p, .Show(.Volumes))
+    assert !hemopod.cleanup.can_pick(p)
+    for a in [hemopod.cleanup.Act.Pick(key("v1")), .Ask, .Type(hemopod.cleanup.pack("delete")), .Confirm] { act(mut p, a) }
+    assert p.volumes.len() == 0 && !p.asking && !p.running && sent(mut p) == ""
     // Not even with a choice that got in some other way.
-    s.clean.volumes = ["v1"]
-    hemopod.model.update(mut s, .Clean(.Ask))
-    assert !s.clean.asking && s.jobs.len() == 0
+    p.volumes = ["v1"]
+    act(mut p, .Ask)
+    assert !p.asking && sent(mut p) == ""
 }
 
 test "a second click takes a choice back" {
@@ -158,6 +189,23 @@ test "the choice cannot change under an open question" {
     act(mut p, .Show(.Volumes))
     act(mut p, .Read)
     assert p.plan.images.len() == 1 && p.tab == .Images && sent(mut p) == ""
+}
+
+test "a volume question holds its targets while asking" {
+    let p = page(.Volumes)
+    act(mut p, .Pick(key("v1")))
+    act(mut p, .Ask)
+    word(mut p, "delete")
+    assert hemopod.cleanup.can_confirm(p) && p.plan.volumes.len() == 1 && p.plan.volumes[0].name == "v1"
+    act(mut p, .Pick(key("v2")))
+    act(mut p, .PickNone)
+    act(mut p, .Show(.Images))
+    act(mut p, .Read)
+    let c = hemopod.docker.Container { id: "c", name: "c", project: "p", image: "x", state: "running", status: "", ports: [] }
+    hemopod.cleanup.seen(mut p, [c])
+    assert p.plan.volumes.len() == 1 && p.plan.volumes[0].name == "v1" && p.plan.images.len() == 0 && p.tab == .Volumes && sent(mut p) == ""
+    act(mut p, .Confirm)
+    assert sent(mut p) == "volume v1 m-v1"
 }
 
 test "volumes need the whole word" {
@@ -207,6 +255,27 @@ test "deletes go one at a time, each failure is named, and a read ends it" {
     let r = result(p)
     assert r.done == 2 && r.skipped == 0 && r.freed == .Some(120)
     assert r.faults == ["Untagged u1: container box uses it"]
+}
+
+test "volume deletes go one at a time, each failure is named, and a read ends it" {
+    let p = page(.Volumes)
+    act(mut p, .Pick(key("v1")))
+    act(mut p, .Pick(key("v2")))
+    act(mut p, .Ask)
+    word(mut p, "delete")
+    act(mut p, .Confirm)
+    assert sent(mut p) == "volume v1 m-v1"
+    act(mut p, .Confirm)
+    done(mut p, "")
+    assert sent(mut p) == "volume v2 m-v2"
+    done(mut p, "container box uses it")
+    assert sent(mut p) == "scan" && !p.running
+    let after = report()
+    after.volumes_total = 490
+    let _ = hemopod.cleanup.apply(mut p, .Scanned(move after))
+    let r = result(p)
+    assert r.done == 1 && r.skipped == 0 && r.freed == .Some(10)
+    assert r.faults == ["v2: container box uses it"]
 }
 
 test "a cleanup that freed nothing claims nothing" {
@@ -289,6 +358,17 @@ test "a new report drops choices that are gone or barred" {
     r.images = [image("i1", ["web:1"], ""), image("i2", ["db:1", "db:2"], "tags"), image("u9", [], "")]
     let _ = hemopod.cleanup.apply(mut p, .Scanned(move r))
     assert p.images == ["i1"]
+}
+
+test "a new report drops volumes that are gone or barred" {
+    let p = page(.Volumes)
+    act(mut p, .Pick(key("v1")))
+    act(mut p, .Pick(key("v2")))
+    act(mut p, .Read)
+    let r = report()
+    r.volumes = [volume("v1", ""), volume("v2", "nfs")]
+    let _ = hemopod.cleanup.apply(mut p, .Scanned(move r))
+    assert p.volumes == ["v1"]
 }
 
 test "a lost engine closes the question and skips the rest" {

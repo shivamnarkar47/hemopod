@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.disk (Report, Chore, Found, targets); hemopod.docker.Container; hemopod.words.size
 // [OUTPUT]: provides Page, Tab, Act, Plan, Question, Result, CONFIRM_WORD, update(page, act), apply(page, found), seen(page, rows), lost(page), leave(page), wait(page, seconds), question(page), can_ask, can_pick, can_confirm, picked, chosen_bytes, loose_left, pack, unpack, amount, age
-// [POS]: state of the cleanup page and every rule that changes it. No I/O: work for the background goes to Page.chores, one delete at a time. model.blood holds the page and hands the chores on.
+// [POS]: state of the cleanup page and every rule that changes it. No I/O: work for the background goes to Page.chores, one delete at a time. Volumes need the word `delete` typed out. model.blood holds the page and hands the chores on.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.cleanup
 
@@ -65,8 +65,8 @@ pub struct Page {
     /// True while the page is up. It still shows all this on its way out.
     pub open: bool = false
     pub tab: Tab = .Images
-    /// Deleting volumes. Off: the window shows them and has no way to delete one.
-    pub volumes_on: bool = false
+    /// Whether volumes can be chosen and deleted. Off: the window shows them and has no way to delete one.
+    pub volumes_on: bool = true
     pub reading: bool = false
     /// Seconds the read has taken.
     pub waited: u64 = 0

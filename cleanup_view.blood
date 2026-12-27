@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.cleanup (Page and its questions); hemopod.disk (Image, Volume); hemopod.model (State, Msg, key_of); hemopod.home.disk_face; hemopod.parts; hemopod.theme; hemopod.words; hemopod.board
 // [OUTPUT]: provides draw(state, p, look, w, h, view), ask(state, a, look, w, h, view), first_id(page)
-// [POS]: the cleanup page that grows from the Disk card, and its questions. The rules are in cleanup.blood.
+// [POS]: the cleanup page that grows from the Disk card, and its questions, including the word for volumes. The rules are in cleanup.blood.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.cleanup_view
 
@@ -137,7 +137,7 @@ priv fn face_of_image(p: hemopod.cleanup.Page, r: hemopod.disk.Report, i: hemopo
 priv fn face_of_volume(p: hemopod.cleanup.Page, r: hemopod.disk.Report, x: hemopod.disk.Volume) -> Face {
     Face {
         key: x.name.clone(), name: x.name.clone(), note: joined([if x.project.is_empty() { "" } else { "project ${x.project}" }, hemopod.cleanup.age(x.born_s, r.read_s)])
-        size: match x.size { .Some(n) => hemopod.cleanup.amount(n), .None => "size unknown" }, bar: if p.volumes_on { x.bar.clone() } else { joined(["Shown only", if x.project.is_empty() { "" } else { "project ${x.project}" }, hemopod.cleanup.age(x.born_s, r.read_s)]) }, on: p.volumes.contains(x.name)
+        size: match x.size { .Some(n) => hemopod.cleanup.amount(n), .None => "size unknown" }, bar: x.bar.clone(), on: p.volumes.contains(x.name)
     }
 }
 
@@ -173,8 +173,7 @@ priv fn item(f: Face, on: bool, k: hemopod.theme.Look, mut v: ui.View<hemopod.mo
             v.text_box("pick", label, .Fill, .Fill, look)
             v.describe(if f.on { ui.DISABLED | ui.CHECKED } else { ui.DISABLED }, "")
         }
-        let over = v.style(ui.Style { opacity: if free { 1.0 } else { 0.6 }, pad: ui.Insets.xy(10.0, 0.0) })
-        v.row("over", ui.Box { h: .Fill, align: .Center, gap: 12.0, style: over }) { mut v =>
+        v.row("over", ui.Box { h: .Fill, align: .Center, gap: 12.0, style: v.style(ui.Style { opacity: if free { 1.0 } else { 0.6 }, pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
             v.decorative()
             if free { check(f.on, mut v) } else { v.spacer("box", .Fixed(CHECK), .Fixed(CHECK)) }
             v.col("texts", ui.Box { gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
@@ -291,10 +290,6 @@ priv fn foot(p: hemopod.cleanup.Page, k: hemopod.theme.Look, mut v: ui.View<hemo
             let words = if p.all == 1 && p.now.is_empty() { "Clearing the build cache. This can take a few minutes." } else { "Deleting ${p.all - left} of ${p.all}: ${p.now}" }
             v.col("run", ui.Box { style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("words", words, k.muted) }
             if p.all > 1 { hemopod.parts.button(mut v, "halt", "Stop after this one", .Plain, left > 0, go(.Halt)) }
-            return
-        }
-        if p.tab == .Volumes && !p.volumes_on {
-            v.text("words", "Hemopod shows volumes but does not delete them. Use docker volume rm NAME.", k.muted)
             return
         }
         let n = hemopod.cleanup.picked(p)
