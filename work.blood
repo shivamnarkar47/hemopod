@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, LogSpec, list, awake, act, remove, tail, meter, inspect); hemopod.desktop (launch, complaint, shell); hemopod.host (open, read); hemopod.logs.file_name; hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
-// [OUTPUT]: provides Deed, Save, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop, save_loop, shell_loop
+// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, LogSpec, list, awake, act, remove, tail, meter, inspect); hemopod.desktop (launch, complaint, shell); hemopod.host (open, read); hemopod.logs.file_name; hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk; hemopod.update
+// [OUTPUT]: provides Deed, Save, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop, save_loop, shell_loop, update_loop
 // [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.work
@@ -31,7 +31,7 @@ pub struct Save {
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<hemopod.docker.LogSpec>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, trips: std.sync.Channel<str>, saves: std.sync.Channel<Save>, shells: std.sync.Channel<str>, move job: hemopod.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<hemopod.docker.LogSpec>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, trips: std.sync.Channel<str>, saves: std.sync.Channel<Save>, shells: std.sync.Channel<str>, updates: std.sync.Channel<hemopod.update.Order>, move job: hemopod.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
         .Watch(spec) => { let _ = watch.try_send(move spec) }
@@ -52,6 +52,7 @@ pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<hemopod.dock
         .Clean(chore) => { let _ = chores.try_send(move chore) }
         .Browse(url) => { let _ = trips.try_send(move url) }
         .SaveLog { stem, text } => { let _ = saves.try_send(Save { stem, text }) }
+        .Update(order) => { let _ = updates.try_send(move order) }
         // The window thread did it already.
         .Copy { .. } => {}
     }
@@ -338,5 +339,28 @@ pub fn save_loop(news: std.sync.Channel<hemopod.model.News>, saves: std.sync.Cha
             e => std.text.show(e)
         }
         if news.send(.Saved { path, why }).is_err() { return }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Auto-updater
+// ----------------------------------------------------------------------------
+
+priv const UPDATE_DELAY_MS: i64 = 5_000
+
+/// Checks GitHub Releases once after startup, then handles explicit check, download and install orders.
+pub fn update_loop(news: std.sync.Channel<hemopod.model.News>, updates: std.sync.Channel<hemopod.update.Order>, current: str, temp_dir: str)
+    needs { hemopod.desktop.Shell, std.sys.Process, std.sys.Fs, std.tasks.Tasks }
+{
+    try { std.tasks.sleep(std.time.millis(UPDATE_DELAY_MS))? } catch { std.tasks.Cancelled {} => return }
+    if news.send(.Update(hemopod.update.check_latest(current))).is_err() { return }
+    loop {
+        let order = try { updates.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let out = match move order {
+            .Check => hemopod.update.check_latest(current)
+            .Download(rel) => hemopod.update.download(rel, temp_dir)
+            .Install { version, path } => hemopod.update.install(version, path)
+        }
+        if news.send(.Update(move out)).is_err() { return }
     }
 }

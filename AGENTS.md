@@ -8,7 +8,7 @@ data flow:
   start, stop and restart of a project: model.update -> order.plan -> round.round_loop, which steps the plan (a restart stops in reverse order, then starts in Compose order), waits for health and jobs, and feeds round.crew_loop
   engine on and off: work.turn_loop -> desktop.blood -> Docker Desktop's backend, run without its window; on macOS `docker desktop start|stop --detach`
   this PC: work.pc_loop -> host.blood -> kernel32, or libSystem on macOS
-  between them: channels only. Jobs go out (poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells), News comes back.
+  between them: channels only. Jobs go out (poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, updates), News comes back.
   disk cleanup: work.clean_loop -> disk.blood -> docker.blood; one read or one delete at a time
   saved log: model.SaveLog -> work.save_loop -> Downloads or home, with a timestamped name -> News.Saved and a hint with the path
 
@@ -58,6 +58,8 @@ members:
   alerts.blood: which ends of containers are worth a notification, and its words; pure
   events.blood: reads the engine's events every 2 s, or 4 s without a window
   settings.blood: settings.json in %LOCALAPPDATA%\hemopod
+  update.blood: checks GitHub Releases for newer Hemopod versions, downloads and SHA-256-verifies the OS installer via curl and certutil/shasum, and launches it
+  update_tests.blood: version, release JSON, trusted URL, digest parsing and temp path tests
   alerts_tests.blood: crash, stop, loop, gathering and repeat tests
   probe.blood: console entry `hemopod.probe.main`; list, logs ID [TAIL [1]], stats ID, start|stop|restart ID, all start|stop PROJECT, disk, and remove ID, drop cache|image|volume with DOCKER_HOST set
   board_tests.blood: column, section height and tile place tests
