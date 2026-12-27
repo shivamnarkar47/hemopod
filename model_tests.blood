@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.model
-// [OUTPUT]: provides tests of selection, questions, actions on one container and on a project, groups, measurements, log following failure states and the splash clock
+// [INPUT]: depends on hemopod.model; hemopod.docker.LogSpec; hemopod.logs.Line
+// [OUTPUT]: provides tests of selection, questions, actions and removals on one container and on a project including restart all, groups, measurements, log following and controls, saved logs, inspect state, open shell guards, failure states and the splash clock
 // [POS]: test sibling of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model_tests
@@ -20,6 +20,15 @@ priv fn opened() -> hemopod.model.State {
 priv fn one(act: hemopod.docker.Act, id: str) -> hemopod.model.Msg { .Do { act, whom: .Box(hemopod.model.key_of(id)) } }
 
 priv fn all(act: hemopod.docker.Act, project: str) -> hemopod.model.Msg { .Do { act, whom: .Project(hemopod.model.key_of(project)) } }
+
+priv fn remove(whom: hemopod.model.Whom) -> hemopod.model.Msg { .Remove { whom } }
+
+/// The ids of the removals that wait for the background, in order.
+priv fn removing(s: hemopod.model.State) -> str {
+    let ids: Vec<str> = []
+    for j in s.jobs { if j is .Remove { id, .. } { ids.push(id.clone()) } }
+    std.text.join(ids, ", ")
+}
 
 priv fn boxed(id: str, project: str, state: str) -> hemopod.docker.Container {
     let c = box(id, "${project}-${id}", state)
@@ -90,7 +99,7 @@ test "stop and restart run only after a yes" {
     assert !s.asking && s.jobs.len() == 0
     hemopod.model.update(mut s, one(.Restart, "a1"))
     hemopod.model.update(mut s, .Confirm)
-    assert s.jobs.len() == 1 && s.busy[0].act == .Restart
+    assert s.jobs.len() == 1 && s.busy[0].work == .Act(.Restart)
 }
 
 test "the question goes away when its container stopped or the engine fails" {
@@ -302,6 +311,38 @@ test "start all starts the stopped containers of a project at once" {
     assert !s.asking && sent(s) == "start s1, start s2"
 }
 
+test "restart all asks in its own words, then stops before starting in order" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Restart, "shop"))
+    let q = hemopod.model.question(s)
+    assert s.asking && sent(s) == ""
+    assert q.verb == "Restart" && q.title == "Restart all of shop?"
+    assert q.what.contains("3 running containers") && q.what.contains("starts them again in their Compose order")
+    hemopod.model.update(mut s, .Confirm)
+    assert s.jobs.len() == 1 && s.busy.len() == 3
+    assert sent(s) == "stop s1, stop s2, stop s3"
+    let round = if s.jobs[0] is .Order(r) { r.clone() } else { hemopod.order.plan(.Stop, "shop", [], []) }
+    assert round.restart && round.act == .Stop && !hemopod.order.over(round)
+    assert round.again.len() == 1
+    let start = round.again[0].clone()
+    assert start.act == .Start && start.restart == false
+    let chosen: Vec<str> = [m.id.clone() for m in start.members if m.chosen]
+    assert chosen == ["s1", "s2", "s3"]
+}
+
+test "a cancelled project restart does nothing, and a question follows a new list" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Restart, "shop"))
+    hemopod.model.update(mut s, .Cancel)
+    hemopod.model.update(mut s, .Confirm)
+    assert !s.asking && s.jobs.len() == 0
+    hemopod.model.update(mut s, all(.Restart, "shop"))
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("m1", "maps", "running"), boxed("s1", "shop", "exited"), boxed("s2", "shop", "running"), boxed("s3", "shop", "running"), boxed("s4", "shop", "exited")]))
+    assert s.asking && hemopod.model.question(s).what.contains("2 running containers")
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == "stop s2, stop s3"
+}
+
 test "a yes reaches only the containers it was asked for" {
     let s = home()
     hemopod.model.update(mut s, one(.Stop, "s1"))
@@ -357,13 +398,13 @@ test "each container is busy by itself and gets no action twice" {
     let s = home()
     hemopod.model.update(mut s, one(.Stop, "s1"))
     hemopod.model.update(mut s, .Confirm)
-    assert hemopod.model.busy_with(s, "s1") == .Some(.Stop) && hemopod.model.busy_with(s, "s2") is .None
+    assert hemopod.model.busy_with(s, "s1") == .Some(.Act(.Stop)) && hemopod.model.busy_with(s, "s2") is .None
     hemopod.model.update(mut s, one(.Stop, "s1"))
     assert !s.asking
     hemopod.model.update(mut s, all(.Stop, "shop"))
     hemopod.model.update(mut s, .Confirm)
     assert sent(s) == "stop s1, stop s2, stop s3"
-    assert hemopod.model.working(s, [1, 2, 3, 4]) == .Some((.Stop, 3)) && !hemopod.model.can_any(s, .Stop, [1, 2, 3, 4])
+    assert hemopod.model.working(s, [1, 2, 3, 4]) == .Some((.Act(.Stop), 3)) && !hemopod.model.can_any(s, .Stop, [1, 2, 3, 4])
     hemopod.model.update(mut s, all(.Stop, "shop"))
     assert !s.asking && hemopod.model.can_any(s, .Stop, [0])
 }
@@ -376,7 +417,7 @@ test "every failure of a group is shown, and the rest goes on" {
     let _ = hemopod.model.apply(mut s, .Acted { id: "s2", name: "shop-s2", act: .Stop, why: "" })
     let _ = hemopod.model.apply(mut s, .Acted { id: "s3", name: "shop-s3", act: .Stop, why: "slow" })
     assert s.noticed && s.notices.len() == 2 && s.notices[0] == "Could not stop shop-s1: denied" && s.notices[1] == "Could not stop shop-s3: slow"
-    assert hemopod.model.busy_with(s, "s1") is .None && hemopod.model.busy_with(s, "s2") == .Some(.Stop)
+    assert hemopod.model.busy_with(s, "s1") is .None && hemopod.model.busy_with(s, "s2") == .Some(.Act(.Stop))
     // After a dismissal the next failure starts a new notice.
     hemopod.model.update(mut s, .Dismiss)
     let _ = hemopod.model.apply(mut s, .Acted { id: "m1", name: "maps-m1", act: .Stop, why: "no" })
@@ -434,4 +475,262 @@ test "a tile says what its container waits for, and the notice why it never star
     assert hemopod.model.question(s).what.contains("What still waits to start stays stopped.")
     assert hemopod.model.apply(mut s, .Ordered([.Free("b"), .Told("shop: b was not started, because a is unhealthy")]))
     assert hemopod.model.can(s, .Start, 1) && s.noticed && s.notices.len() == 1
+}
+
+test "removing one stopped container asks with its name and sends one job after a yes" {
+    let s = opened()
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    let q = hemopod.model.question(s)
+    assert s.asking && q.verb == "Remove" && q.title == "Remove db?" && q.what.contains("volumes are kept")
+    assert removing(s) == ""
+    hemopod.model.update(mut s, .Cancel)
+    hemopod.model.update(mut s, .Confirm)
+    assert removing(s) == ""
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    hemopod.model.update(mut s, .Confirm)
+    assert !s.asking && removing(s) == "b2" && hemopod.model.busy_with(s, "b2") == .Some(.Remove)
+    assert hemopod.model.doing(s, "b2") == "removing"
+}
+
+test "only stopped containers can be removed" {
+    let s = hemopod.model.State {}
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("a", "p", "running"), boxed("b", "p", "paused"), boxed("c", "p", "restarting"), boxed("d", "p", "removing"), boxed("e", "p", "exited"), boxed("f", "p", "created"), boxed("g", "p", "dead")]))
+    s.jobs.clear()
+    for i in 0..4 { assert !hemopod.model.can_remove(s, i) }
+    for i in 4..7 { assert hemopod.model.can_remove(s, i) }
+    for id in ["a", "b", "c", "d"] {
+        hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of(id))))
+        assert !s.asking
+    }
+    let _ = hemopod.model.apply(mut s, .ListFailed { why: "slow", offline: false })
+    assert !hemopod.model.can_remove(s, 4)
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("e", "p", "exited")]))
+    s.turning = .Some(.Off)
+    assert !hemopod.model.can_remove(s, 0)
+}
+
+test "remove stopped on a Compose project asks for the count and never covers standalone" {
+    let s = home()
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("m1", "maps", "exited"), boxed("s1", "shop", "running"), boxed("s2", "shop", "exited"), boxed("s3", "shop", "created"), boxed("s4", "shop", "dead"), boxed("x1", "standalone", "exited"), boxed("x2", "standalone", "exited")]))
+    s.jobs.clear()
+    hemopod.model.update(mut s, remove(.Project(hemopod.model.key_of("shop"))))
+    let q = hemopod.model.question(s)
+    assert s.asking && q.verb == "Remove" && q.title == "Remove 3 stopped containers?" && q.what.contains("volumes are kept")
+    assert removing(s) == ""
+    hemopod.model.update(mut s, .Confirm)
+    assert removing(s) == "s2, s3, s4"
+    assert !hemopod.model.can_remove(s, 1)
+    // A search hides part of a project, so no project-wide removal then.
+    let t = home()
+    hemopod.model.update(mut t, .Filter("shop"))
+    hemopod.model.update(mut t, remove(.Project(hemopod.model.key_of("shop"))))
+    assert !t.asking
+    hemopod.model.update(mut t, .Filter(""))
+    hemopod.model.update(mut t, remove(.Project(hemopod.model.key_of("standalone"))))
+    assert !t.asking && removing(t) == ""
+}
+
+test "a removal question keeps its targets and drops what changed" {
+    let s = home()
+    hemopod.model.update(mut s, remove(.Project(hemopod.model.key_of("shop"))))
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("s4", "shop", "running"), boxed("s5", "shop", "exited")]))
+    assert !s.asking
+    hemopod.model.update(mut s, .Confirm)
+    assert removing(s) == ""
+    let t = home()
+    hemopod.model.update(mut t, remove(.Box(hemopod.model.key_of("s4"))))
+    let _ = hemopod.model.apply(mut t, .Listed([boxed("s4", "shop", "exited"), boxed("s9", "shop", "exited")]))
+    hemopod.model.update(mut t, one(.Start, "s4"))
+    hemopod.model.update(mut t, remove(.Box(hemopod.model.key_of("s9"))))
+    hemopod.model.update(mut t, .Confirm)
+    assert removing(t) == "s4" && hemopod.model.question(t).title == "Remove shop-s4?"
+}
+
+test "a removal keeps its container busy until the list answers and closes its page" {
+    let s = opened()
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    s.jobs.clear()
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    hemopod.model.update(mut s, .Confirm)
+    assert s.open && s.picked == "b2" && removing(s) == "b2"
+    assert !hemopod.model.can_remove(s, 1) && hemopod.model.working(s, [0, 1]) == .Some((.Remove, 1))
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    assert !s.asking && removing(s) == "b2"
+    s.jobs.clear()
+    assert hemopod.model.apply(mut s, .Removed { id: "b2", name: "db", why: "" })
+    assert !s.open && s.busy.len() == 1 && s.busy[0].done && s.jobs[0] is .Watch(_)
+    let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web", "running")]))
+    assert s.busy.len() == 0 && !s.noticed
+}
+
+test "a failed removal says why and keeps the page open" {
+    let s = opened()
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    s.jobs.clear()
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    hemopod.model.update(mut s, .Confirm)
+    s.jobs.clear()
+    assert hemopod.model.apply(mut s, .Removed { id: "b2", name: "db", why: "it is not stopped" })
+    assert s.open && s.picked == "b2" && s.noticed
+    assert s.notices[0] == "Could not remove db: it is not stopped" && hemopod.model.busy_with(s, "b2") is .None
+    assert s.jobs[0] is .Poll
+}
+
+/// The last Watch job in `s.jobs`, or an empty spec.
+priv fn watched(s: hemopod.model.State) -> hemopod.docker.LogSpec {
+    let found = hemopod.docker.LogSpec { id: "", tail: 0, timestamps: false }
+    for j in s.jobs { if j is .Watch(spec) { found = spec.clone() } }
+    found
+}
+
+test "stderr only composes with the log search, copying and saving" {
+    let s = opened()
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [
+        hemopod.logs.Line { text: "boot ok", err: false }
+        hemopod.logs.Line { text: "ERROR: timeout", err: true }
+        hemopod.logs.Line { text: "retry", err: false }
+        hemopod.logs.Line { text: "ERROR: refused", err: true }
+    ] })
+    hemopod.model.update(mut s, .LogErrOnly)
+    assert s.log_err_only && s.log_shown.len() == 2
+    hemopod.model.update(mut s, .FilterLog("timeout"))
+    assert s.log_shown.len() == 1 && s.log_shown[0].text == "ERROR: timeout"
+    s.jobs.clear()
+    hemopod.model.update(mut s, .CopyLog)
+    let copy = if s.jobs[0] is .Copy { text, .. } { text.clone() } else { "" }
+    assert copy == "ERROR: timeout"
+    hemopod.model.update(mut s, .SaveLog)
+    let save = if s.jobs[1] is .SaveLog { stem, text } { "${stem}|${text}" } else { "" }
+    assert save == "hemopod-web|ERROR: timeout\n"
+    // Highlight keeps the other stderr line visible and marks the match.
+    hemopod.model.update(mut s, .LogHighlight)
+    assert s.log_highlight && s.log_shown.len() == 2 && s.log_shown[0].hit && !s.log_shown[1].hit
+    hemopod.model.update(mut s, .LogHighlight)
+    assert !s.log_highlight && s.log_shown.len() == 1
+    hemopod.model.update(mut s, .FilterLog(""))
+    assert s.log_shown.len() == 2
+    hemopod.model.update(mut s, .LogErrOnly)
+    assert !s.log_err_only && s.log_shown.len() == 0
+}
+
+test "timestamps toggle restarts the log read and clears stale lines" {
+    let s = opened()
+    assert s.log_spec.id == "a1" && s.log_spec.tail == 500 && !s.log_spec.timestamps
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("plain")] })
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogTimestamps)
+    assert watched(s).timestamps && watched(s).id == "a1"
+    assert s.lines.len() == 0 && !s.log_loaded
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("2026-01-01T12:00:00Z plain")] })
+    assert s.lines[0].text == "2026-01-01T12:00:00Z plain"
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogTimestamps)
+    assert !watched(s).timestamps && !s.log_loaded
+}
+
+test "load more steps up to 5000 and resets on another container" {
+    let s = opened()
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogMore)
+    assert watched(s).tail == 2000 && watched(s).id == "a1"
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogMore)
+    assert watched(s).tail == 5000
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogMore)
+    assert s.jobs.len() == 0 && s.log_spec.tail == 5000
+    // Closing and returning to the same container keeps its longer tail.
+    hemopod.model.update(mut s, .Close)
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("a1")))
+    assert watched(s).id == "a1" && watched(s).tail == 5000
+    // Switching to another container asks for the first step again.
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    assert watched(s).id == "b2" && watched(s).tail == 500
+}
+
+test "a saved log shows its path, and a failed save says why" {
+    let s = opened()
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("one"), line("two")] })
+    assert hemopod.model.apply(mut s, .Saved { path: "C:/Users/ada/Downloads/hemopod-web-20260101-120000.log", why: "" })
+    assert s.hint.contains("Downloads/hemopod-web") && s.hint_s > 0.0 && !s.noticed
+    assert hemopod.model.apply(mut s, .Saved { path: "x", why: "disk full" })
+    assert s.noticed && s.notices[0] == "Could not save the log: disk full"
+}
+
+priv fn detail() -> hemopod.docker.Inspect {
+    hemopod.docker.Inspect {
+        env: ["A=1", "DB_PASSWORD=s3cret"]
+        mounts: [hemopod.docker.Mount { source: "/host", destination: "/data", kind: "bind", rw: true }]
+        labels: Map.new<str, str>()
+        restart_policy: "unless-stopped"
+        health_status: "healthy"
+        health_log: ["ok"]
+        entrypoint: []
+        cmd: ["node", "app.js"]
+    }
+}
+
+test "the lower panel switches between log and inspect, and inspect news reaches it" {
+    let s = opened()
+    assert s.tab is .Log && s.inspect is .None
+    hemopod.model.update(mut s, .Tab(.Inspect))
+    assert s.tab is .Inspect
+    let info = detail()
+    assert hemopod.model.apply(mut s, .Inspected { id: "a1", info: info.clone() })
+    assert s.inspect == .Some(info.clone()) && s.inspect_trouble == ""
+    // Identical news and news about another container do not redraw.
+    assert !hemopod.model.apply(mut s, .Inspected { id: "a1", info: info.clone() })
+    assert !hemopod.model.apply(mut s, .Inspected { id: "b2", info: info.clone() })
+    assert hemopod.model.apply(mut s, .InspectFailed { id: "a1", why: "slow" })
+    assert s.inspect_trouble == "slow"
+    let _ = hemopod.model.apply(mut s, .Inspected { id: "a1", info: info.clone() })
+    assert s.inspect_trouble == ""
+    hemopod.model.update(mut s, .Tab(.Log))
+    assert s.tab is .Log
+}
+
+test "opening another container clears the inspect and its secret toggle" {
+    let s = opened()
+    let _ = hemopod.model.apply(mut s, .Inspected { id: "a1", info: detail() })
+    hemopod.model.update(mut s, .Reveal)
+    hemopod.model.update(mut s, .Tab(.Inspect))
+    assert s.reveal_secrets && s.tab is .Inspect
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    assert s.inspect is .None && s.inspect_trouble == "" && !s.reveal_secrets
+    // Coming back to the same container keeps its inspect on screen until the next read.
+    hemopod.model.update(mut s, .Close)
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    assert s.inspect is .None
+}
+
+test "an interactive shell opens only for a running container that is not busy" {
+    let s = opened()
+    assert hemopod.model.can_shell(s)
+    hemopod.model.update(mut s, .Shell)
+    assert s.jobs.len() == 1 && s.jobs[0] is .Shell("a1")
+    // A stopped container has no shell.
+    let t = opened()
+    let _ = hemopod.model.apply(mut t, .Listed([box("a1", "web", "exited"), box("b2", "db", "exited")]))
+    assert !hemopod.model.can_shell(t)
+    t.jobs.clear()
+    hemopod.model.update(mut t, .Shell)
+    assert t.jobs.len() == 0
+    // Neither does one that is stopping, or while a question is up.
+    let u = opened()
+    hemopod.model.update(mut u, one(.Stop, "a1"))
+    assert !hemopod.model.can_shell(u)
+    hemopod.model.update(mut u, .Confirm)
+    assert !hemopod.model.can_shell(u)
+    // A failure to launch reaches the user as a notice.
+    assert hemopod.model.apply(mut u, .ShellFailed { why: "no terminal" })
+    assert u.notices[0] == "Could not open a shell: no terminal"
+}
+
+test "secret-looking environment keys are found without regard to case" {
+    assert hemopod.model.hidden_env("AWS_SECRET_ACCESS_KEY")
+    assert hemopod.model.hidden_env("api_token")
+    assert hemopod.model.hidden_env("DB_PASSWORD")
+    assert hemopod.model.hidden_env("client_credential")
+    assert hemopod.model.hidden_env("MONGO_INITDB_ROOT_KEYFILE")
+    assert !hemopod.model.hidden_env("PATH") && !hemopod.model.hidden_env("APP_MODE")
 }

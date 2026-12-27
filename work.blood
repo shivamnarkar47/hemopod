@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
-// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop
+// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, LogSpec, list, awake, act, remove, tail, meter, inspect); hemopod.desktop (launch, complaint, shell); hemopod.host (open, read); hemopod.logs.file_name; hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
+// [OUTPUT]: provides Deed, Save, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop, save_loop, shell_loop
 // [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.work
@@ -18,27 +18,40 @@ priv const METER_FIRST_NS: u64 = 400_000_000
 priv const PC_MS: i64 = hemopod.model.SAMPLE_S.to_i64() * 1000
 priv const PC_FIRST_MS: i64 = 400
 
-pub struct Deed {
-    pub id: str
-    pub name: str
-    pub act: hemopod.docker.Act
+/// One action or removal for `act_loop`.
+pub enum Deed {
+    Act { id: str, name: str, act: hemopod.docker.Act }
+    Remove { id: str, name: str }
+}
+
+/// One log to write to a timestamped file.
+pub struct Save {
+    pub stem: str
+    pub text: str
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, trips: std.sync.Channel<str>, move job: hemopod.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<hemopod.docker.LogSpec>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, trips: std.sync.Channel<str>, saves: std.sync.Channel<Save>, shells: std.sync.Channel<str>, move job: hemopod.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
-        .Watch(id) => { let _ = watch.try_send(move id) }
+        .Watch(spec) => { let _ = watch.try_send(move spec) }
+        .Shell(id) => { let _ = shells.try_send(move id) }
         .Act { id, name, act } => {
             // A project on its way up has to know that one of its containers goes down.
             if act != .Start { let _ = calls.try_send(.Halt { id: id.clone(), back: act == .Restart }) }
-            let _ = deeds.try_send(Deed { id, name, act })
+            let _ = deeds.try_send(.Act { id, name, act })
+        }
+        .Remove { id, name } => {
+            // A project on its way up must not start a container that is being removed.
+            let _ = calls.try_send(.Halt { id: id.clone(), back: false })
+            let _ = deeds.try_send(.Remove { id, name })
         }
         .Engine(turn) => { let _ = turns.try_send(turn) }
         .Measure(ids) => { let _ = targets.try_send(move ids) }
         .Order(round) => { let _ = calls.try_send(.Begin(move round)) }
         .Clean(chore) => { let _ = chores.try_send(move chore) }
         .Browse(url) => { let _ = trips.try_send(move url) }
+        .SaveLog { stem, text } => { let _ = saves.try_send(Save { stem, text }) }
         // The window thread did it already.
         .Copy { .. } => {}
     }
@@ -59,38 +72,58 @@ pub fn poll_loop(news: std.sync.Channel<hemopod.model.News>, poke: std.sync.Chan
 @derive(Copy)
 priv enum Order { Read, Quit }
 
-/// Waits for the next read of the log, and sets `id` to the container watched last.
-priv fn next_order(watch: std.sync.Channel<str>, mut id: str) -> Order {
-    let wait: u64 = if id.is_empty() { 3_600_000_000_000 } else { LOG_NS }
+/// Waits for the next read of the log, and sets `spec` to the one watched last.
+priv fn next_order(watch: std.sync.Channel<hemopod.docker.LogSpec>, mut spec: hemopod.docker.LogSpec) -> Order {
+    let wait: u64 = if spec.id.is_empty() { 3_600_000_000_000 } else { LOG_NS }
     match move watch.recv_timeout(wait) {
-        .Ok(next) => { id = move next }
+        .Ok(next) => { spec = move next }
         .Err(why) => { if why is .Closed { return .Quit } }
     }
     // Clicks that arrived during a slow read: only the last one counts.
-    while move watch.try_recv() is .Ok(next) { id = move next }
+    while move watch.try_recv() is .Ok(next) { spec = move next }
     .Read
 }
 
-/// Reads the log of the newest watched container every `LOG_NS`.
-pub fn log_loop(news: std.sync.Channel<hemopod.model.News>, watch: std.sync.Channel<str>) needs { hemopod.docker.Engine } {
-    let id = std.text.show(0u64)
-    id.clear()
+/// Reads the inspect and log of the newest watched container every `LOG_NS`.
+pub fn log_loop(news: std.sync.Channel<hemopod.model.News>, watch: std.sync.Channel<hemopod.docker.LogSpec>) needs { hemopod.docker.Engine } {
+    let spec = hemopod.docker.LogSpec { id: "", tail: hemopod.model.LOG_TAIL, timestamps: false }
     loop {
-        if next_order(watch, mut id) is .Quit { return }
-        if id.is_empty() { continue }
-        let found: hemopod.model.News = try { .Logged { id: id.clone(), lines: hemopod.docker.tail(id)? } } catch {
-            e => .LogFailed { id: id.clone(), why: e.words() }
+        if next_order(watch, mut spec) is .Quit { return }
+        if spec.id.is_empty() { continue }
+        let details: hemopod.model.News = try { .Inspected { id: spec.id.clone(), info: hemopod.docker.inspect(spec.id)? } } catch {
+            e => .InspectFailed { id: spec.id.clone(), why: e.words() }
+        }
+        if news.send(move details).is_err() { return }
+        let found: hemopod.model.News = try { .Logged { id: spec.id.clone(), lines: hemopod.docker.tail(spec)? } } catch {
+            e => .LogFailed { id: spec.id.clone(), why: e.words() }
         }
         if news.send(move found).is_err() { return }
     }
 }
 
-/// Runs actions one after the other. Several of these loops share the queue.
+/// Opens shells one after the other, without holding up the window or the engine readers.
+pub fn shell_loop(news: std.sync.Channel<hemopod.model.News>, shells: std.sync.Channel<str>) needs { std.sys.Process } {
+    loop {
+        let id = try { shells.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let why = hemopod.desktop.shell(id)
+        if !why.is_empty() && news.send(.ShellFailed(why)).is_err() { return }
+    }
+}
+
+/// Runs actions and removals one after the other. Several of these loops share the queue.
 pub fn act_loop(news: std.sync.Channel<hemopod.model.News>, deeds: std.sync.Channel<Deed>) needs { hemopod.docker.Engine } {
     loop {
         let deed = try { deeds.recv()? } catch { std.sync.ChannelClosed {} => return }
-        let why = try { hemopod.docker.act(deed.id, deed.act)?; "" } catch { e => e.words() }
-        if news.send(.Acted { id: deed.id.clone(), name: deed.name.clone(), act: deed.act, why }).is_err() { return }
+        match move deed {
+            .Act { id, name, act } => {
+                let why = try { hemopod.docker.act(id, act)?; "" } catch { e => e.words() }
+                if news.send(.Acted { id, name, act, why }).is_err() { return }
+            }
+            .Remove { id, name } => {
+                let why = hemopod.docker.remove(id)
+                if news.send(.Removed { id, name, why }).is_err() { return }
+            }
+        }
     }
 }
 
@@ -284,5 +317,26 @@ pub fn clean_loop(news: std.sync.Channel<hemopod.model.News>, chores: std.sync.C
         }
         if move found is .Some(f) { if news.send(.Disk(move f)).is_err() { return } }
         first = next_chore(chores)
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Saved logs
+// ----------------------------------------------------------------------------
+
+/// Writes each log to a timestamped file in Downloads, or in the home folder when Downloads is missing.
+pub fn save_loop(news: std.sync.Channel<hemopod.model.News>, saves: std.sync.Channel<Save>, downloads: str, home: str)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    loop {
+        let save = try { saves.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let there: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(downloads)
+        let dir = if !downloads.is_empty() && there is .Ok(true) { downloads } else { home }
+        let name = hemopod.logs.file_name(save.stem, std.sys.Clock.wall().ns / 1_000_000_000)
+        let path = if dir.is_empty() { name } else { std.path.join(dir, name) }
+        let why = try { std.sys.write_text(path, save.text)?; "" } catch {
+            e => std.text.show(e)
+        }
+        if news.send(.Saved { path, why }).is_err() { return }
     }
 }

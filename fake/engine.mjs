@@ -1,6 +1,6 @@
 // [INPUT]: depends on order.mjs; node:net, node:fs, node:os, node:path; disk.mjs
 // [OUTPUT]: provides startEngine(name, options) -> { place, host, state, calls, stop }, placeOf(name) -> { place, host }, and a command line: node fake/engine.mjs NAME [MODE]
-// [POS]: stand-in for the Docker engine on a private named pipe, or on a private unix socket outside Windows. e2e.mjs and manual window checks use it, so no real container is touched.
+// [POS]: stand-in for the Docker engine on a private named pipe, or on a private unix socket outside Windows; logs honor tail and timestamps. e2e.mjs and manual window checks use it, so no real container is touched.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import fs from 'node:fs';
 import net from 'node:net';
@@ -148,14 +148,27 @@ export async function startEngine(name, { mode = 'ok', stopMs = 0, log = () => {
     if (verb === 'json') return sock.end(json(200, inspect(row)));
     if (verb === 'stats') return sock.end(json(200, stats(parseInt(cid.replace(/^a+/, ''), 16) || 0, row.State)));
     if (verb === 'logs') {
-      const tail = Number(new URL(url, 'http://x').searchParams.get('tail'));
+      const q = new URL(url, 'http://x').searchParams;
+      const tail = Number(q.get('tail'));
+      const timed = q.get('timestamps') === '1';
+      const when = () => timed ? `${new Date().toISOString().replace(/\.\d{3}Z$/, '.000000000Z')} ` : '';
       if (state.mode === 'biglog' && tail > 100) return sock.end(reply(200, 'application/vnd.docker.multiplexed-stream', Buffer.alloc(9_000_000, 65)));
       if (state.mode === 'tty') return sock.end(reply(200, 'application/vnd.docker.raw-stream', '\x1b[32mgreen\x1b[0m\r\nplain\r\n'));
       state.ticks++;
       const lines = [];
-      for (let i = 1; i <= Math.min(tail, 200); i++) lines.push(frame(1, `line ${i + state.ticks} of ${row.Names[0].slice(1)}\n`));
-      lines.push(frame(2, 'a warning on '), frame(1, 'in between\n'), frame(2, 'stderr\n'));
+      for (let i = 1; i <= Math.min(tail, 200); i++) lines.push(frame(1, `${when()}line ${i + state.ticks} of ${row.Names[0].slice(1)}\n`));
+      lines.push(frame(2, `${when()}a warning on `), frame(1, 'in between\n'), frame(2, `${when()}stderr\n`));
       return sock.end(reply(200, 'application/vnd.docker.multiplexed-stream', Buffer.concat(lines)));
+    }
+    if (method === 'DELETE') {
+      if (/[?&]force=(1|true)\b/.test(url)) return sock.end(json(400, { message: 'force is not allowed' }));
+      if (row.State === 'running' || row.State === 'restarting' || row.State === 'paused' || row.State === 'removing') {
+        return sock.end(json(409, { message: `You cannot remove a ${row.State} container. Stop the container before attempting removal.` }));
+      }
+      if (/[?&]v=(1|true)\b/.test(url)) return sock.end(json(400, { message: 'volumes must be kept' }));
+      state.rows.splice(state.rows.indexOf(row), 1);
+      happen(row, 'destroy');
+      return sock.end(Buffer.from('HTTP/1.0 204 No Content\r\n\r\n'));
     }
     if (method !== 'POST') return sock.end(json(405, { message: 'method not allowed' }));
     if (state.mode === 'stopfail') return sock.end(json(500, { message: 'cannot stop container: permission denied' }));

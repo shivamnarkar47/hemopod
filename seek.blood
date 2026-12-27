@@ -1,8 +1,15 @@
-// [INPUT]: depends on hemopod.docker.Container; hemopod.logs.Line; hemopod.model.Group; std.text.lower
-// [OUTPUT]: provides words_of(text), fits(container, words), narrow(groups, rows, text), count(groups), narrow_logs(lines, text)
-// [POS]: the search on the home page and inside a container's log. Pure. model.blood keeps the results in State.shown and State.log_shown.
+// [INPUT]: depends on hemopod.docker.Container; hemopod.logs.Line; hemopod.model (Group, StatusFilter, is_up); std.text.lower
+// [OUTPUT]: provides words_of(text), fits(container, words), matches_status(container, status), narrow(groups, rows, text, status), count(groups), count_status(rows, status), LogMode, shown_logs(lines, text, mode), narrow_logs(lines, text)
+// [POS]: the search and status chips on the home page and the search inside a container's log, with its stderr and highlight modes. Pure. model.blood keeps the results in State.shown and State.log_shown.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.seek
+
+/// How a log search shows its lines: stderr only, and whether matches are highlighted instead of filtered.
+@derive(Copy, Eq)
+pub struct LogMode {
+    pub err_only: bool = false
+    pub highlight: bool = false
+}
 
 /// The words of a search, in small letters.
 pub fn words_of(text: str) -> Vec<str> {
@@ -20,15 +27,27 @@ pub fn fits(c: hemopod.docker.Container, words: Vec<str>) -> bool {
     true
 }
 
-/// `groups` with only the rows that fit `text`. A project without any goes away.
-pub fn narrow(groups: Vec<hemopod.model.Group>, rows: Vec<hemopod.docker.Container>, text: str) -> Vec<hemopod.model.Group> {
+/// True when the status of `c` matches the chosen chip.
+/// Running includes containers that are up but unhealthy; Stopped is what is not up; Unhealthy is a running container marked so by the engine.
+pub fn matches_status(c: hemopod.docker.Container, status: hemopod.model.StatusFilter) -> bool {
+    match status {
+        .All => true
+        .Running => c.state == "running"
+        .Stopped => !hemopod.model.is_up(c)
+        .Unhealthy => c.state == "running" && c.status.contains("(unhealthy)")
+        .Restarting => c.state == "restarting"
+    }
+}
+
+/// `groups` with only the rows that fit both `text` and `status`. A project without any goes away.
+pub fn narrow(groups: Vec<hemopod.model.Group>, rows: Vec<hemopod.docker.Container>, text: str, status: hemopod.model.StatusFilter) -> Vec<hemopod.model.Group> {
     let words = words_of(text)
     let out: Vec<hemopod.model.Group> = []
     for g in groups {
         let live: Vec<u64> = []
         let idle: Vec<u64> = []
-        for i in g.live { if fits(rows[i], words) { live.push(i) } }
-        for i in g.idle { if fits(rows[i], words) { idle.push(i) } }
+        for i in g.live { if fits(rows[i], words) && matches_status(rows[i], status) { live.push(i) } }
+        for i in g.idle { if fits(rows[i], words) && matches_status(rows[i], status) { idle.push(i) } }
         if live.len() + idle.len() > 0 { out.push(hemopod.model.Group { name: g.name.clone(), live, idle }) }
     }
     out
@@ -40,14 +59,29 @@ pub fn count(groups: Vec<hemopod.model.Group>) -> u64 {
     n
 }
 
-/// `lines` that hold every word of `text`, in any case.
-pub fn narrow_logs(lines: Vec<hemopod.logs.Line>, text: str) -> Vec<hemopod.logs.Line> {
+/// How many of `rows` match `status`, for the count on a chip.
+pub fn count_status(rows: Vec<hemopod.docker.Container>, status: hemopod.model.StatusFilter) -> u64 {
+    let n: u64 = 0
+    for c in rows { if matches_status(c, status) { n += 1 } }
+    n
+}
+
+/// The log lines to show: stderr only when `mode.err_only`, and every word of `text` in any case.
+/// `mode.highlight` keeps the lines that do not match as context and marks the matches with `Line.hit`.
+pub fn shown_logs(lines: Vec<hemopod.logs.Line>, text: str, mode: LogMode) -> Vec<hemopod.logs.Line> {
     let words = words_of(text)
     let out: Vec<hemopod.logs.Line> = []
     for l in lines {
+        if mode.err_only && !l.err { continue }
         let body = std.text.lower(l.text)
-        let hit = for w in words { if !body.contains(w) { break false } } else { true }
-        if hit { out.push(hemopod.logs.Line { text: l.text.clone(), err: l.err }) }
+        let matched = for w in words { if !body.contains(w) { break false } } else { true }
+        if !mode.highlight && !matched { continue }
+        out.push(hemopod.logs.Line { text: l.text.clone(), err: l.err, hit: matched && mode.highlight && !words.is_empty() })
     }
     out
+}
+
+/// `lines` that hold every word of `text`, in any case.
+pub fn narrow_logs(lines: Vec<hemopod.logs.Line>, text: str) -> Vec<hemopod.logs.Line> {
+    shown_logs(lines, text, LogMode {})
 }

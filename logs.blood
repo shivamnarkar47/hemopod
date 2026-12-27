@@ -1,6 +1,6 @@
-// [INPUT]: depends on std.bytes.Bytes
-// [OUTPUT]: provides Line, lines_of(body, framed), clean(raw), wrap(lines, cols)
-// [POS]: pure log decoding of hemopod. docker.blood feeds it reply bytes, view.blood wraps its lines.
+// [INPUT]: depends on std.bytes.Bytes; std.text.Chars
+// [OUTPUT]: provides Line, lines_of(body, framed), clean(raw), wrap(lines, cols), file_stem(name), stamp(secs), file_name(stem, secs)
+// [POS]: pure log decoding, wrapping and file naming of hemopod. docker.blood feeds it reply bytes, view.blood wraps its lines.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.logs
 
@@ -9,6 +9,8 @@ pub struct Line {
     pub text: str
     /// The line came from stderr.
     pub err: bool
+    /// The line matches the active log search, for highlight mode.
+    pub hit: bool = false
 }
 
 /// Characters kept of one line.
@@ -102,20 +104,62 @@ pub fn clean(raw: [u8]) -> str {
     "${text[0..text.floor_char_boundary(LINE_MAX)]}…"
 }
 
-/// Breaks lines so that none has more than `cols` characters.
+/// Breaks lines so that none has more than `cols` characters, keeping stderr and search marks.
 pub fn wrap(lines: Vec<Line>, cols: u64) -> Vec<Line> {
     let width = if cols < 20 { 20 } else { cols }
     let out: Vec<Line> = []
     for l in lines {
-        if l.text.len() <= width { out.push(Line { text: l.text.clone(), err: l.err }); continue }
+        if l.text.len() <= width { out.push(Line { text: l.text.clone(), err: l.err, hit: l.hit }); continue }
         let part = ""
         let n: u64 = 0
         for c in l.text.chars() {
-            if n == width { out.push(Line { text: part.clone(), err: l.err }); part = ""; n = 0 }
+            if n == width { out.push(Line { text: part.clone(), err: l.err, hit: l.hit }); part = ""; n = 0 }
             part.push_scalar(c)
             n += 1
         }
-        if n > 0 { out.push(Line { text: part, err: l.err }) }
+        if n > 0 { out.push(Line { text: part, err: l.err, hit: l.hit }) }
     }
     out
 }
+
+// ----------------------------------------------------------------------------
+// File names
+// ----------------------------------------------------------------------------
+
+/// Only letters, digits, '-' and '_' of `name`, with runs of other characters folded to one '-'.
+pub fn file_stem(name: str) -> str {
+    let stem = ""
+    for c in name.chars() {
+        if stem.len() >= 40 { break }
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 95
+        if !ok {
+            if !stem.ends_with("-") { stem.push("-") }
+        } else { stem.push_scalar(c) }
+    }
+    let base = if stem.ends_with("-") { stem[0..stem.len() - 1].clone() } else { stem }
+    if base.is_empty() { "hemopod-container" } else { "hemopod-${base}" }
+}
+
+priv fn pad2(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// `secs` seconds after 1970-01-01 00:00 UTC as `YYYYMMDD-HHMMSS`.
+pub fn stamp(secs: i64) -> str {
+    let s = if secs < 0 { 0i64 } else { secs }
+    let day = s / 86400
+    let rem = s % 86400
+    // Days from 1970-01-01 to a civil date, era 400 years long.
+    let z = day + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = (z - era * 146097).to_u64()
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe.to_i64() + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    "${year}${pad2(m)}${pad2(d)}-${pad2((rem / 3600).to_u64())}${pad2(((rem / 60) % 60).to_u64())}${pad2((rem % 60).to_u64())}"
+}
+
+/// A timestamped `.log` file name for the container stem `stem`.
+pub fn file_name(stem: str, secs: i64) -> str { "${stem}-${stamp(secs)}.log" }

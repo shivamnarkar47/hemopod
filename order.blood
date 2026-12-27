@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.docker (Container, Act, Life); hemopod.model.is_up; hemopod.words.short_name; std.text
 // [OUTPUT]: provides Until, Need, Stage, Member, Round, Move, Word, Reading, needs_of(label), plan(act, project, rows, chosen), wanted(round), learn(round, readings), done(round, id, worked, now), step(round, now), give_up(round, why), over(round), halted(round, id, comes_back, now), works_on(round, id), HEALTH_S, JOB_S, LATE_S, WAITING
-// [POS]: the order in which a project starts and stops, as Compose does it. Pure: round.blood asks the engine and tells this file what it said.
+// [POS]: the order in which a project starts, stops and restarts, as Compose does it. A restart stops in reverse order and carries the start round in Round.again. Pure: round.blood asks the engine and tells this file what it said.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.order
 
@@ -81,13 +81,17 @@ pub struct Member {
     cause: u64
 }
 
-/// One "Start all" or "Stop all".
+/// One "Start all", "Stop all" or the stop phase of "Restart all".
 pub struct Round {
     pub act: hemopod.docker.Act
     pub project: str
     pub members: Vec<Member>
-    /// The user knows that it was given up.
-    quit: bool
+    /// The start round that follows when a project is restarted, in Compose order.
+    pub again: Vec<Round>
+    /// What the user asked for was a restart, for the wording of a notice.
+    pub restart: bool
+    /// The user knows that it was given up, so a restart does not go on to its start phase.
+    pub quit: bool
 }
 
 /// What the window has to know.
@@ -155,8 +159,17 @@ priv fn reach_of(edges: Vec<Vec<u64>>) -> Vec<Vec<bool>> {
     all
 }
 
+/// The start phase of a project restart: every chosen container starts again in Compose order,
+/// even if it was a one-time job that ended well the last time.
+priv fn starting_again(project: str, rows: Vec<hemopod.docker.Container>, chosen: Vec<str>) -> Round {
+    let r = plan(.Start, project, rows, chosen)
+    for m in mut r.members { if m.chosen { m.stage = .Waiting } }
+    r
+}
+
 /// The round that brings `chosen` of `project` to where `act` sends them. A dependency without a container
 /// in the project is left out, and so is one that closes a cycle: neither can ever be met.
+/// A restart stops `chosen` in reverse order first, and carries the start round in `again`.
 pub fn plan(act: hemopod.docker.Act, project: str, rows: Vec<hemopod.docker.Container>, chosen: Vec<str>) -> Round {
     let mine: Vec<u64> = [i for i in 0..rows.len() if rows[i].project == project]
     let services: Vec<str> = []
@@ -203,7 +216,9 @@ pub fn plan(act: hemopod.docker.Act, project: str, rows: Vec<hemopod.docker.Cont
         for m in mut members { if !m.chosen { m.stage = .Through } }
         for n in jobs { if members[n].chosen { members[n].stage = .Asking } }
     }
-    Round { act, project: project.clone(), members, quit: false }
+    let first: hemopod.docker.Act = if act == .Restart { .Stop } else { act }
+    let again: Vec<Round> = if act == .Restart { [starting_again(project, rows, chosen)] } else { [] }
+    Round { act: first, project: project.clone(), members, again, restart: act == .Restart, quit: false }
 }
 
 priv fn pending(m: Member) -> bool { m.chosen && (m.stage == .Asking || m.stage == .Waiting) }
@@ -458,7 +473,10 @@ pub fn give_up(mut r: Round, why: str) -> Vec<Word> {
         m.stage = .Lost
         words.push(.Free(m.id.clone()))
     }
-    if !why.is_empty() && !r.quit { words.push(.Told("${r.project}: the ${r.act.word()} was given up, because ${why}")) }
+    if !why.is_empty() && !r.quit {
+        let what = if r.restart { "restart" } else { r.act.word() }
+        words.push(.Told("${r.project}: the ${what} was given up, because ${why}"))
+    }
     r.quit = true
     words
 }

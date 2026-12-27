@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.logs
-// [OUTPUT]: provides tests of frame splitting, text cleaning and wrapping
+// [OUTPUT]: provides tests of frame splitting, text cleaning, wrapping and file naming
 // [POS]: test sibling of logs.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.logs_tests
@@ -61,10 +61,21 @@ test "a very long line is cut on a character" {
     assert out.len() < 4100 && out.ends_with("…")
 }
 
-test "wrapping keeps every character" {
-    let l: Vec<hemopod.logs.Line> = [hemopod.logs.Line { text: "abcdefghijklmnopqrstuvwxyzé", err: true }]
+test "wrapping keeps every character, stderr and search marks" {
+    let l: Vec<hemopod.logs.Line> = [hemopod.logs.Line { text: "abcdefghijklmnopqrstuvwxyzé", err: true, hit: true }]
     let w = hemopod.logs.wrap(l, 20)
     assert w.len() == 2
     assert "${w[0].text}${w[1].text}" == "abcdefghijklmnopqrstuvwxyzé"
-    assert w[1].err
+    assert w[1].err && w[0].hit && w[1].hit
+}
+
+test "a saved log gets a safe, timestamped name" {
+    assert hemopod.logs.file_stem("shop-web") == "hemopod-shop-web"
+    assert hemopod.logs.file_stem("my/app:1 + web") == "hemopod-my-app-1-web"
+    assert hemopod.logs.file_stem("   ") == "hemopod-container"
+    assert hemopod.logs.file_stem("shop/web") == "hemopod-shop-web"
+    assert hemopod.logs.stamp(0) == "19700101-000000"
+    assert hemopod.logs.stamp(1_767_268_800) == "20260101-120000"
+    assert hemopod.logs.file_name("hemopod-shop-web", 1_767_268_800) == "hemopod-shop-web-20260101-120000.log"
+    assert hemopod.logs.stamp(-10) == "19700101-000000"
 }

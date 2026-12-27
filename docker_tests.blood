@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.docker
-// [OUTPUT]: provides tests of reply parsing, ordering and failure mapping without an engine
+// [INPUT]: depends on hemopod.docker (Engine, Error, LogSpec, is_stopped, list, act, remove, look, inspect, tail, log_path, meter, cores_between, places_on); hemopod.wire.Limit; std.bytes.Bytes
+// [OUTPUT]: provides tests of reply parsing, log requests, ordering, inspect decoding, failure mapping and safe container removal without an engine
 // [POS]: test sibling of docker.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.docker_tests
@@ -145,4 +145,167 @@ test "the state of a container is read with its health and exit code" {
     assert looked(r#"{"Status":"paused","Health":{"Status":"unhealthy"}}"#)? == .Unhealthy
     assert looked(r#"{"Status":"restarting","ExitCode":1}"#)? == .Restarting
     provide { hemopod.docker.Engine.Canned("HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container: a\"}") } { assert hemopod.docker.look("a")? == .Gone }
+}
+
+/// Canned replies in order, and the requests the client made.
+priv struct Script {
+    replies: Vec<str>
+    calls: Vec<str>
+}
+
+/// Answers each request with the next canned reply and keeps the requests it saw.
+priv layer hemopod.docker.Engine.Script(move script: std.sync.Shared<std.sync.Mutex<Script>>): hemopod.docker.Engine {
+    fn call(method: str, path: str, body: str, limit: hemopod.wire.Limit) -> std.bytes.Bytes fails { hemopod.docker.Error } {
+        script.with_mutex { mut s =>
+            s.calls.push("${method} ${path}${if body.is_empty() { "" } else { " ${body}" }}")
+            let b = std.bytes.Bytes.new()
+            b.push_str(s.replies.remove(0) ?? "HTTP/1.0 204 No Content\r\n\r\n")
+            b
+        }
+    }
+}
+
+test "inspect reads env, mounts, labels, restart policy, entrypoint, cmd and health output" {
+    let body = r#"{
+        "Id": "a",
+        "Config": {
+            "Env": ["A=1", "DB_PASSWORD=s3cret", "EMPTY="],
+            "Labels": {"com.docker.compose.project": "shop", "x": "y"},
+            "Entrypoint": ["/bin/sh", "-c"],
+            "Cmd": ["node", "app.js"]
+        },
+        "HostConfig": {"RestartPolicy": {"Name": "on-failure", "MaximumRetryCount": 3}},
+        "Mounts": [
+            {"Type": "bind", "Source": "/host", "Destination": "/box", "RW": true},
+            {"Type": "volume", "Source": "data", "Destination": "/data", "RW": false}
+        ],
+        "State": {
+            "Status": "running",
+            "Health": {"Status": "unhealthy", "Log": [
+                {"Output": "curl: refused\n", "ExitCode": 1},
+                {"Output": "  \n", "ExitCode": 1},
+                {"Output": "still down", "ExitCode": 1}
+            ]}
+        }
+    }"#
+    provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+        let i = hemopod.docker.inspect("a")?
+        assert i.env.len() == 3 && i.env[0] == "A=1" && i.env[2] == "EMPTY="
+        assert i.mounts.len() == 2
+        assert i.mounts[0].kind == "bind" && i.mounts[0].source == "/host" && i.mounts[0].destination == "/box" && i.mounts[0].rw
+        assert i.mounts[1].kind == "volume" && !i.mounts[1].rw
+        assert i.labels.lookup("com.docker.compose.project") == .Some("shop") && i.labels.lookup("x") == .Some("y")
+        assert i.restart_policy == "on-failure (3)"
+        assert i.entrypoint.len() == 2 && i.cmd.len() == 2 && i.cmd[1] == "app.js"
+        assert i.health_status == "unhealthy" && i.health_log.len() == 2
+        assert i.health_log[0] == "curl: refused" && i.health_log[1] == "still down"
+    }
+}
+
+test "nulls and missing fields in inspect read as empty" {
+    for body in [
+        "{}",
+        r#"{"Config":null,"HostConfig":{"RestartPolicy":null},"Mounts":null,"State":null}"#,
+        r#"{"Config":{"Env":null,"Labels":null,"Entrypoint":null,"Cmd":null},"HostConfig":{},"Mounts":[{}],"State":{"Health":{"Log":null}}}"#
+    ] {
+        provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+            let i = hemopod.docker.inspect("a")?
+            assert i.env.len() == 0 && i.labels.len() == 0 && i.entrypoint.len() == 0 && i.cmd.len() == 0
+            assert i.mounts.len() <= 1 && i.restart_policy == "" && i.health_status == "" && i.health_log.len() == 0
+        }
+    }
+}
+
+priv fn script_of(move replies: Vec<str>) -> std.sync.Shared<std.sync.Mutex<Script>> {
+    std.sync.Shared.new_mutex(Script { replies, calls: [] })
+}
+
+priv fn calls_of(s: std.sync.Shared<std.sync.Mutex<Script>>) -> Vec<str> {
+    s.with_mutex { st => st.calls.clone() }
+}
+
+test "only exited, created and dead containers count as stopped" {
+    for state in ["exited", "created", "dead"] {
+        assert hemopod.docker.is_stopped(hemopod.docker.Container { id: "a", name: "a", project: "p", image: "i", state: state.clone(), status: "", ports: [] })
+    }
+    for state in ["running", "restarting", "paused", "removing", ""] {
+        assert !hemopod.docker.is_stopped(hemopod.docker.Container { id: "a", name: "a", project: "p", image: "i", state: state.clone(), status: "", ports: [] })
+    }
+}
+
+test "a stopped container is removed without force after a fresh state check" {
+    let replies: Vec<str> = ["${OK}{\"State\":{\"Status\":\"exited\",\"ExitCode\":0}}", "HTTP/1.0 204 No Content\r\n\r\n"]
+    let script = script_of(replies)
+    provide { hemopod.docker.Engine.Script(script.share()) } {
+        assert hemopod.docker.remove("a") == ""
+    }
+    assert calls_of(script) == ["GET /containers/a/json", "DELETE /containers/a"]
+    std.sync.Shared.release_mutex(move script)
+}
+
+test "a running container is never sent a delete" {
+    let replies: Vec<str> = ["${OK}{\"State\":{\"Status\":\"running\"}}"]
+    let script = script_of(replies)
+    provide { hemopod.docker.Engine.Script(script.share()) } {
+        assert hemopod.docker.remove("a") == "it is not stopped"
+    }
+    assert calls_of(script) == ["GET /containers/a/json"]
+    std.sync.Shared.release_mutex(move script)
+}
+
+test "a container that started between the question and the delete is refused" {
+    let replies: Vec<str> = [
+        "${OK}{\"State\":{\"Status\":\"created\"}}",
+        "HTTP/1.0 409 Conflict\r\n\r\n{\"message\":\"You cannot remove a running container\"}"
+    ]
+    let script = script_of(replies)
+    provide { hemopod.docker.Engine.Script(script.share()) } {
+        assert hemopod.docker.remove("a") == "You cannot remove a running container"
+    }
+    assert calls_of(script) == ["GET /containers/a/json", "DELETE /containers/a"]
+    std.sync.Shared.release_mutex(move script)
+}
+
+test "a container already gone is reported without a delete" {
+    let replies: Vec<str> = ["HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container: a\"}"]
+    let script = script_of(replies)
+    provide { hemopod.docker.Engine.Script(script.share()) } {
+        assert hemopod.docker.remove("a") == "it is already gone"
+    }
+    assert calls_of(script) == ["GET /containers/a/json"]
+    std.sync.Shared.release_mutex(move script)
+}
+
+test "a log read carries its tail and asks for timestamps only when on" {
+    let plain = hemopod.docker.LogSpec { id: "abc", tail: 500, timestamps: false }
+    let timed = hemopod.docker.LogSpec { id: "abc", tail: 2000, timestamps: true }
+    assert hemopod.docker.log_path(plain) == "/containers/abc/logs?stdout=1&stderr=1&tail=500"
+    assert hemopod.docker.log_path(timed) == "/containers/abc/logs?stdout=1&stderr=1&tail=2000&timestamps=1"
+}
+
+priv fn frame(stream: u8, text: str, mut out: std.bytes.Bytes) {
+    out.push_byte(stream)
+    out.push_bytes([0u8, 0u8, 0u8])
+    out.push_u32_be(text.len().to_u32())
+    out.push_str(text)
+}
+
+test "a log reply keeps stderr and timestamp prefixes" {
+    let b = std.bytes.Bytes.new()
+    frame(1, "2026-01-01T12:00:00Z ok\n", mut b)
+    frame(2, "bad line\n", mut b)
+    let body = b.into_str_lossy()
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n${body}") } {
+        let lines = hemopod.docker.tail(hemopod.docker.LogSpec { id: "abc", tail: 500, timestamps: true })?
+        assert lines.len() == 2
+        assert lines[0].text == "2026-01-01T12:00:00Z ok" && !lines[0].err
+        assert lines[1].text == "bad line" && lines[1].err
+    }
+}
+
+test "inspect of a container that is gone keeps the engine's refusal" {
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container: a\"}") } {
+        let got = try { hemopod.docker.inspect("a")?; "ok" } catch { e => e.words() }
+        assert got == "No such container: a"
+    }
 }

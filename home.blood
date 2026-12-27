@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.model (State, groups, gauges); hemopod.board; hemopod.parts; hemopod.theme; hemopod.words
-// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, TILE_PAD, TILE_GAP, spot(state, plan), disk_face, disk_spot(w)
-// [POS]: the home page: this PC on top, then the containers by project, each with its stop or start. view.blood lays the page of one container over it.
+// [INPUT]: depends on hemopod.model (State, StatusFilter, groups, gauges, can_remove_any); hemopod.board; hemopod.parts; hemopod.seek; hemopod.theme; hemopod.words
+// [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, TILE_PAD, TILE_GAP, spot(state, plan), disk_face, disk_spot(w), find_id()
+// [POS]: the home page: this PC on top, the search and status chips, then the containers by project, each with its stop, start, restart or remove stopped. view.blood lays the page of one container over it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.home
 
@@ -9,8 +9,9 @@ priv const GUTTER: f32 = 8.0
 priv const PC_H: f32 = 122.0
 priv const PC_GRAPH_H: f32 = 44.0
 priv const CARD_PAD: ui.Insets = ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 0.0, specified: true }
-/// The line with the search field.
+/// The line with the search field, and the line with the status chips below it.
 priv const FIND_H: f32 = 46.0
+priv const CHIPS_H: f32 = 36.0
 priv const TROUBLE_H: f32 = 52.0
 /// The line with the engine at the end of the list.
 priv const FOOT_H: f32 = 58.0
@@ -38,11 +39,12 @@ pub fn plan(s: hemopod.model.State, w: f32, h: f32, mut v: ui.View<hemopod.model
     let inner = w - 2.0 * hemopod.board.PAD
     let cols = hemopod.board.columns(inner)
     let bar = v.spring("trouble", if s.trouble.is_empty() { 0.0 } else { TROUBLE_H }, hemopod.theme.FOLD)
-    let list_top = hemopod.board.PAD + PC_H + 14.0 + FIND_H + bar
+    let list_top = hemopod.board.PAD + PC_H + 14.0 + FIND_H + CHIPS_H + bar
     let sections: Vec<hemopod.board.Section> = []
     let top: f32 = 0.0
     for g in s.shown {
-        let unfolded = v.spring("fold ${g.name}", if s.unfolded.contains(g.name) || !s.filter.is_empty() { 1.0 } else { 0.0 }, hemopod.theme.FOLD)
+        let narrowed = !s.filter.is_empty() || s.status_filter != .All
+        let unfolded = v.spring("fold ${g.name}", if s.unfolded.contains(g.name) || narrowed { 1.0 } else { 0.0 }, hemopod.theme.FOLD)
         let one = hemopod.board.section_of(g.live.len(), g.idle.len(), unfolded, cols, top)
         top = top + one.h
         sections.push(one)
@@ -256,13 +258,14 @@ priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod
     let all = s.shown[gi].live.clone()
     for i in s.shown[gi].idle { all.push(i) }
     let work = hemopod.model.working(s, all)
+    let narrowed = !s.filter.is_empty() || s.status_filter != .All
     v.col(s.shown[gi].name, ui.Box { h: .Fixed(sec.h) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(hemopod.board.HEAD_H), align: .Center, gap: 10.0 }) { mut v =>
             v.text("name", s.shown[gi].name, k.head)
             v.text("live", if live == 0 { "not running" } else { "${live} running" }, k.muted)
-            if work is .Some((act, n)) {
+            if work is .Some((work, n)) {
                 let late = hemopod.model.waiting(s, all)
-                let text = if late == 0 { "${n} ${act.doing()}" } else if n > late { "${n - late} ${act.doing()}, ${late} waiting" } else { "${late} waiting" }
+                let text = if late == 0 { "${n} ${work.doing()}" } else if n > late { "${n - late} ${work.doing()}, ${late} waiting" } else { "${late} waiting" }
                 v.text("work", text, k.warn)
             }
             v.space()
@@ -270,12 +273,18 @@ priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod
                 v.text("sum", "${hemopod.words.percent(cpu)} CPU   ${hemopod.words.size(memory.to_u64())}", k.muted)
             }
             let whom = hemopod.model.Whom.Project(hemopod.model.key_of(s.shown[gi].name))
-            // A search may hide a part of the project, so nothing here acts on all of it then.
-            if !s.filter.is_empty() {
-            } else if live > 0 {
-                hemopod.parts.small_button(mut v, "stop", "Stop all", !s.open && hemopod.model.can_any(s, .Stop, s.shown[gi].live), .Do { act: .Stop, whom })
-            } else {
-                hemopod.parts.small_button(mut v, "start", "Start all", !s.open && hemopod.model.can_any(s, .Start, s.shown[gi].idle), .Do { act: .Start, whom })
+            // A search or a status chip may hide a part of the project, so nothing here acts on all of it then.
+            if !narrowed {
+                if live > 0 {
+                    hemopod.parts.small_button(mut v, "restart", "Restart all", !s.open && hemopod.model.can_any(s, .Restart, s.shown[gi].live), .Do { act: .Restart, whom })
+                    hemopod.parts.small_button(mut v, "stop", "Stop all", !s.open && hemopod.model.can_any(s, .Stop, s.shown[gi].live), .Do { act: .Stop, whom })
+                } else {
+                    hemopod.parts.small_button(mut v, "start", "Start all", !s.open && hemopod.model.can_any(s, .Start, s.shown[gi].idle), .Do { act: .Start, whom })
+                }
+            }
+            // Only a Compose project whose stopped containers are shown offers to remove them, never during a search or status filter.
+            if !narrowed && open && s.shown[gi].name != "standalone" && idle > 0 {
+                hemopod.parts.small_button(mut v, "remove_stopped", "Remove stopped", !s.open && hemopod.model.can_remove_any(s, s.shown[gi].idle), .Remove { whom })
             }
         }
         v.col("live_tiles", ui.Box { h: .Fixed(hemopod.board.block(live, p.cols)) }) { mut v =>
@@ -283,7 +292,7 @@ priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod
         }
         if idle > 0 {
             v.row("fold", ui.Box { h: .Fixed(hemopod.board.FOLD_H) }) { mut v =>
-                if !s.filter.is_empty() { v.text("stopped", "${idle} stopped", k.muted) }
+                if narrowed { v.text("stopped", "${idle} stopped", k.muted) }
                 else { hemopod.parts.small_button(mut v, "toggle", if open { "Hide ${idle} stopped" } else { "Show ${idle} stopped" }, true, .Fold(hemopod.model.key_of(s.shown[gi].name))) }
             }
             if sec.idle_h > 0.5 {
@@ -312,9 +321,40 @@ priv fn find(s: hemopod.model.State, k: hemopod.theme.Look, mut v: ui.View<hemop
     v.row("find", ui.Box { h: .Fixed(FIND_H), align: .End, gap: 12.0 }) { mut v =>
         let look = v.style(ui.Style { bg: .Some(hemopod.theme.surface()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, color: .Some(hemopod.theme.text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
         v.field("q", "Search containers", s.filter, ui.FieldSpec { w: .Fixed(280.0), h: .Fixed(32.0), style: look }) { move text => .Filter(text) }
-        if !s.filter.is_empty() && s.loaded { v.text("count", "${hemopod.seek.count(s.shown)} of ${s.rows.len()} containers", k.muted) }
     }
-    if !s.open && !s.asking && !s.filter.is_empty() { v.key(.Escape, ui.Mods {}, .Filter("")) }
+    // Esc clears the text search first, and only then the status chip.
+    if !s.open && !s.asking && !s.clean.open {
+        if !s.filter.is_empty() { v.key(.Escape, ui.Mods {}, .Filter("")) }
+        else if s.status_filter != .All { v.key(.Escape, ui.Mods {}, .StatusFilter(.All)) }
+    }
+}
+
+/// One chip of the status filter, lit while it is picked.
+priv fn chip(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, active: bool, msg: hemopod.model.Msg) {
+    v.button_box(key, label, .Hug, .Fixed(26.0), v.style(ui.Style {
+        bg: .Some(if active { hemopod.theme.danger_fill() } else { hemopod.theme.surface() })
+        hover_bg: .Some(if active { hemopod.theme.brand_light() } else { hemopod.theme.raised() })
+        radius: hemopod.theme.CORNER, animate: true
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+        color: .Some(if active { hemopod.theme.text() } else { hemopod.theme.muted() })
+        pad: ui.Insets.xy(10.0, 4.0)
+    }), msg.clone())
+}
+
+/// The status chips just below the search field, with the count of each and of what is shown.
+priv fn chips(s: hemopod.model.State, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let kinds: Vec<hemopod.model.StatusFilter> = [.All, .Running, .Stopped, .Unhealthy, .Restarting]
+    v.row("chips", ui.Box { h: .Fixed(CHIPS_H), align: .Center, gap: 6.0 }) { mut v =>
+        for status in kinds {
+            let label = hemopod.model.StatusFilter.label(status)
+            let n = hemopod.seek.count_status(s.rows, status)
+            hemopod.home.chip(mut v, label, "${label} ${n}", s.status_filter == status, .StatusFilter(status))
+        }
+        v.space()
+        if s.loaded && (!s.filter.is_empty() || s.status_filter != .All) {
+            v.text("count", "${hemopod.seek.count(s.shown)} of ${s.rows.len()} containers", k.muted)
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -326,16 +366,24 @@ pub fn draw(s: hemopod.model.State, p: Plan, hide: bool, k: hemopod.theme.Look, 
     let page = ui.Insets { left: hemopod.board.PAD, top: hemopod.board.PAD, right: GUTTER, bottom: 0.0, specified: true }
     v.col("home", ui.Box { h: .Fill, pad: page }) { mut v =>
         pc_cards(s, p.w, k, mut v)
-        let bar = p.list_top - hemopod.board.PAD - PC_H - FIND_H
+        let bar = p.list_top - hemopod.board.PAD - PC_H - FIND_H - CHIPS_H
         find(s, k, mut v)
+        chips(s, k, mut v)
         let clip = v.style(ui.Style { clip_children: true })
         v.col("between", ui.Box { h: .Fixed(bar), justify: .Center, style: clip }) { mut v =>
             if s.loaded && !s.trouble.is_empty() { v.text("trouble", "${s.trouble}. This list may be out of date.", k.warn) }
         }
         if s.loaded && s.rows.len() > 0 && s.shown.len() == 0 {
+            let status = hemopod.model.StatusFilter.word(s.status_filter)
+            let title = if !s.filter.is_empty() {
+                if status.is_empty() { "No container matches “${s.filter}”" } else { "No ${status} containers match “${s.filter}”" }
+            } else if status.is_empty() { "No container matches" } else { "No ${status} containers" }
+            let hint = if status.is_empty() { "The search looks at names, projects and images. Esc clears it." }
+                else if s.filter.is_empty() { "Pick All or press Esc to show every container." }
+                else { "Esc clears the search first, then pick All to clear the status filter." }
             v.col("nothing", ui.Box { h: .Fixed(p.list_h), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-                v.text("title", "No container matches “${s.filter}”", k.head)
-                v.text("hint", "The search looks at names, projects and images. Esc clears it.", k.muted)
+                v.text("title", title, k.head)
+                v.text("hint", hint, k.muted)
             }
         } else if s.loaded && s.rows.len() > 0 {
             hemopod.parts.scroller(mut v, "projects", .Home, false, p.w, p.list_h, p.total, s.home_y, p.y) { mut v =>
