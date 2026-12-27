@@ -1,10 +1,11 @@
-// [INPUT]: depends on engine.mjs, order_e2e.mjs; a built probe program, path in argv[2]; engine.mjs, disk_cases.mjs
-// [OUTPUT]: provides end-to-end checks of the engine client over a real named pipe or unix socket; exit 1 on any failure
+// [INPUT]: depends on engine.mjs, order_e2e.mjs, disk_cases.mjs; node:assert/strict, node:child_process, node:fs, node:net; a built probe program, path in argv[2]
+// [OUTPUT]: provides end-to-end checks of the engine client and safe container removal over a real named pipe or unix socket; exit 1 on any failure
 // [POS]: run by `dev.ps1 e2e` and `dev.sh e2e`. Every case has its own engine, and all run at the same time.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import { containers, placeOf, startEngine } from './engine.mjs';
 import { orderCases } from './order_e2e.mjs';
 import { diskCases } from './disk_cases.mjs';
@@ -18,6 +19,15 @@ const abandon = () => new Promise((ok) => {
   if (process.platform === 'win32') return ok();
   const child = spawn(process.execPath, ['-e', "require('net').createServer().listen(process.argv[1], () => process.kill(process.pid, 'SIGKILL'))", nobody.place]);
   child.on('close', () => { assert.ok(fs.existsSync(nobody.place), 'no abandoned socket to test with'); ok(); });
+});
+
+/** Sends one raw HTTP/1.0 request to the fake engine, so that its own refusals are checked too. */
+const raw = (place, req) => new Promise((ok, no) => {
+  const s = net.connect(place, () => s.write(req));
+  let out = '';
+  s.on('data', (d) => (out += d));
+  s.on('end', () => ok(out));
+  s.on('error', no);
 });
 
 const probe = (host, ...args) => new Promise((ok) => {
@@ -106,6 +116,28 @@ const cases = {
   },
   async 'a vanished container says so'(e) {
     assert.match((await probe(e.host, 'start', 'gone')).err, /No such container: gone/);
+  },
+  async 'a stopped container is removed without force and volumes stay'(e) {
+    const job = containers()[2].Id;
+    assert.equal((await probe(e.host, 'remove', job)).out, 'done\n');
+    assert.equal((await probe(e.host)).out.includes('shop-job'), false);
+    assert.equal(e.state.rows.length, 3);
+    assert.ok(e.calls.includes(`DELETE /containers/${job}`));
+    assert.ok(e.calls.every((c) => !c.includes('force=')), 'no force was sent');
+    assert.ok(e.calls.every((c) => !c.includes('v=1')), 'no volumes were deleted');
+  },
+  async 'the client refuses a running or vanished container before deleting'(e) {
+    assert.equal((await probe(e.host, 'remove', web)).out, 'kept: it is not stopped\n');
+    assert.equal((await probe(e.host, 'remove', 'gone')).out, 'kept: it is already gone\n');
+    assert.equal(e.state.rows.length, 4);
+    assert.ok(e.calls.every((c) => !c.startsWith('DELETE')), 'no delete was sent');
+  },
+  async 'the fake engine refuses a running container with 409 and rejects force'(e) {
+    const del = `DELETE /containers/${web} HTTP/1.0\r\nHost: docker\r\nContent-Length: 0\r\n\r\n`;
+    assert.match(await raw(e.place, del), /^HTTP\/1\.0 409 .*You cannot remove a running container/s);
+    const forced = `DELETE /containers/${web}?force=1 HTTP/1.0\r\nHost: docker\r\nContent-Length: 0\r\n\r\n`;
+    assert.match(await raw(e.place, forced), /^HTTP\/1\.0 400 .*force is not allowed/s);
+    assert.equal(e.state.rows.length, 4);
   },
   async 'the group question is answered with Continue'(e) {
     e.state.question = { actions: ['Continue', 'Quit'], title: 'Group membership check', message: 'not a member', unhandled: false };

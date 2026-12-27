@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.home; hemopod.detail; hemopod.cleanup_view; hemopod.splash; hemopod.parts; hemopod.theme; hemopod.board; hemopod.model
 // [OUTPUT]: provides draw(state, view), cancel_id()
-// [POS]: puts the window together: the home page, the page of one container that grows from its tile, the question before a stop, the notice, and the splash over all of it
+// [POS]: puts the window together: the home page, the page of one container that grows from its tile, the question before a stop or a removal, the notice, and the splash over all of it
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.view
 
@@ -47,7 +47,7 @@ priv fn page(s: hemopod.model.State, p: f32, from: Option<ui.Rect>, w: f32, h: f
 }
 
 // ----------------------------------------------------------------------------
-// The question before a stop or a restart
+// The question before a stop, a restart or a removal
 // ----------------------------------------------------------------------------
 
 priv fn ask(s: hemopod.model.State, a: f32, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {

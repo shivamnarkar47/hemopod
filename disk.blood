@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.docker (Engine, Error, reply_of); std.json; std.time.parse_rfc3339; std.sys.Clock
 // [OUTPUT]: provides Report, Image, Volume, ImageTarget, VolumeTarget, Chore, Found, scan(), clear_cache(), remove_image(), remove_volume(), image_id_ok, volume_name_ok, report_of, user_of_image, user_of_volume, users_of
-// [POS]: what images, volumes and build cache take up, and the only code of hemopod that deletes. work.blood calls it from a background task. It never sends force, and it asks the engine again right before each delete.
+// [POS]: what images, volumes and build cache take up, and the only code of hemopod that deletes disk space. work.blood calls it from a background task. It never sends force, and it asks the engine again right before each delete.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.disk
 
