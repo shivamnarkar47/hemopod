@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.docker (Container, Act, is_stopped); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line; hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
-// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Work, StatusFilter, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_remove(state, row), can_any(state, act, rows), can_remove_any(state, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
-// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter and project restart; no I/O: work for the background goes to State.jobs. Nothing is removed without a fixed set of targets and a yes.
+// [INPUT]: depends on hemopod.docker (Container, Act, is_stopped, LogSpec); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs (Line, file_stem); hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, LOG_TAIL, LOG_TAILS, more_tail, State, Ask, Errand, Target, Whom, Work, StatusFilter, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_remove(state, row), can_any(state, act, rows), can_remove_any(state, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
+// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter, project restart, and log search and controls; no I/O: work for the background goes to State.jobs. Nothing is removed without a fixed set of targets and a yes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
 
@@ -11,8 +11,12 @@ pub const SAMPLE_S: u64 = 2
 /// Seconds the splash takes, and when it starts to give way to the page behind it.
 pub const SPLASH_S: f32 = 2.9
 pub const SPLASH_OUT_S: f32 = 2.4
-/// Seconds a short word stays.
+/// Seconds a short word stays, or the path of a saved log.
 priv const HINT_S: f32 = 2.5
+priv const SAVED_HINT_S: f32 = 5.0
+/// Lines the log asks for first, and the steps of "Load more".
+pub const LOG_TAIL: u64 = 500
+pub const LOG_TAILS: Vec<u64> = [500u64, 2000u64, 5000u64]
 /// A slow frame moves the splash on by this much at most, so that no part of it is lost.
 priv const TICK_MOST_S: f32 = 0.05
 
@@ -81,6 +85,16 @@ pub enum Msg {
     Port { key: u64, outside: u64 }
     /// Copies every shown line of the open log.
     CopyLog
+    /// Writes every shown line of the open log to a timestamped file.
+    SaveLog
+    /// Shows only the stderr lines of the open log.
+    LogErrOnly
+    /// Adds RFC3339 timestamps to the log read from the engine.
+    LogTimestamps
+    /// Asks the engine for the next longer tail of the open log.
+    LogMore
+    /// Switches log search between Filter and Highlight.
+    LogHighlight
     /// Typed in the search field of the home page.
     Filter(str)
     /// Picked a status chip on the home page. All clears the status filter.
@@ -120,13 +134,15 @@ pub enum News {
     Unopened(str)
     /// The clipboard took the text, or it did not. `said` tells the user what was copied.
     Copied { said: str, ok: bool }
+    /// The log was written to `path`, or `why` went wrong.
+    Saved { path: str, why: str }
 }
 
 /// What a background task has to do.
 pub enum Job {
     Poll
-    /// Reads the log of this container until the next Watch. "" reads none.
-    Watch(str)
+    /// Reads the log named in the spec until the next Watch. An empty id reads none.
+    Watch(hemopod.docker.LogSpec)
     Act { id: str, name: str, act: hemopod.docker.Act }
     /// Removes one stopped container without force, keeping its volumes.
     Remove { id: str, name: str }
@@ -140,6 +156,8 @@ pub enum Job {
     Browse(str)
     /// Puts `text` on the clipboard. Only the window thread can.
     Copy { text: str, said: str }
+    /// Writes `text` to a timestamped `.log` file for `stem`.
+    SaveLog { stem: str, text: str }
 }
 
 /// A container by its id. The name is for the user only.
@@ -236,7 +254,11 @@ pub struct State {
     pub picked: str = ""
     pub picked_name: str = ""
     pub lines: Vec<hemopod.logs.Line> = []
+    /// What the open log asks the engine for, including its empty id while no page is open.
+    pub log_spec: hemopod.docker.LogSpec = hemopod.docker.LogSpec { id: "", tail: LOG_TAIL, timestamps: false }
     pub log_filter: str = ""
+    pub log_err_only: bool = false
+    pub log_highlight: bool = false
     pub log_shown: Vec<hemopod.logs.Line> = []
     pub log_loaded: bool = false
     pub log_trouble: str = ""
@@ -293,6 +315,12 @@ pub fn is_up(c: hemopod.docker.Container) -> bool {
 }
 
 pub fn splashing(s: State) -> bool { s.splash < SPLASH_S }
+
+/// The next tail to ask for, or `tail` when the last step is reached.
+pub fn more_tail(tail: u64) -> u64 {
+    for n in LOG_TAILS { if n > tail { return n } }
+    tail
+}
 
 pub fn busy_with(s: State, id: str) -> Option<Work> {
     for b in s.busy { if b.id == id { return .Some(b.work) } }
@@ -509,19 +537,30 @@ priv fn rank(g: Group) -> u64 {
 // Changes
 // ----------------------------------------------------------------------------
 
+/// Recomputes the log slice shown while a search or the stderr toggle is on.
+priv fn reshow(mut s: State) {
+    s.log_shown = if s.log_filter.is_empty() && !s.log_err_only {
+        []
+    } else { hemopod.seek.shown_logs(s.lines, s.log_filter, hemopod.seek.LogMode { err_only: s.log_err_only, highlight: s.log_highlight }) }
+}
+
 priv fn open(mut s: State, id: str, name: str) {
     s.open = true
     hemopod.cleanup.leave(mut s.clean)
     s.asking = false
     s.look = .None
     s.log_up = 0.0
-    s.jobs.push(.Watch(id.clone()))
+    // A new container starts at the first tail step; coming back keeps the one already chosen.
+    let tail = if id == s.picked { s.log_spec.tail } else { LOG_TAIL }
+    s.log_spec = hemopod.docker.LogSpec { id: id.clone(), tail, timestamps: s.log_spec.timestamps }
+    s.jobs.push(.Watch(s.log_spec.clone()))
     // Coming back to the same container keeps its log on screen until the next read.
     if id == s.picked { return }
     s.picked = id.clone()
     s.picked_name = name.clone()
     s.lines = []
     s.log_filter = ""
+    s.log_err_only = false
     s.log_shown = []
     s.log_loaded = false
     s.log_trouble = ""
@@ -532,7 +571,7 @@ priv fn close(mut s: State) {
     s.asking = false
     s.look = .None
     s.rail_y = 0.0
-    s.jobs.push(.Watch(""))
+    s.jobs.push(.Watch(hemopod.docker.LogSpec { id: "", tail: s.log_spec.tail, timestamps: s.log_spec.timestamps }))
 }
 
 priv fn tell(mut s: State, move text: str) {
@@ -662,11 +701,46 @@ pub fn update(mut s: State, msg: Msg) {
             }
         }
         .CopyLog => {
-            let source = if s.log_filter.is_empty() { s.lines } else { s.log_shown }
+            let source = if s.log_filter.is_empty() && !s.log_err_only { s.lines } else { s.log_shown }
             if s.asking || source.len() == 0 { return }
             let all: Vec<str> = []
             for l in source { all.push(l.text.clone()) }
             s.jobs.push(.Copy { text: std.text.join(all, "\n"), said: "Copied ${all.len()} ${if all.len() == 1 { "line" } else { "lines" }}" })
+        }
+        .SaveLog => {
+            let source = if s.log_filter.is_empty() && !s.log_err_only { s.lines } else { s.log_shown }
+            if s.asking || source.len() == 0 { return }
+            let all: Vec<str> = []
+            for l in source { all.push(l.text.clone()) }
+            let text = std.text.join(all, "\n")
+            text.push("\n")
+            s.jobs.push(.SaveLog { stem: hemopod.logs.file_stem(s.picked_name), text })
+        }
+        .LogErrOnly => {
+            s.log_err_only = !s.log_err_only
+            s.log_up = 0.0
+            reshow(mut s)
+        }
+        .LogTimestamps => {
+            s.log_spec.timestamps = !s.log_spec.timestamps
+            s.log_up = 0.0
+            s.lines = []
+            s.log_shown = []
+            s.log_loaded = false
+            s.log_trouble = ""
+            s.jobs.push(.Watch(s.log_spec.clone()))
+        }
+        .LogMore => {
+            let next = more_tail(s.log_spec.tail)
+            if next == s.log_spec.tail { return }
+            s.log_spec.tail = next
+            s.log_up = 0.0
+            s.jobs.push(.Watch(s.log_spec.clone()))
+        }
+        .LogHighlight => {
+            s.log_highlight = !s.log_highlight
+            s.log_up = 0.0
+            reshow(mut s)
         }
         .Filter(text) => {
             s.filter = text.clone()
@@ -681,7 +755,7 @@ pub fn update(mut s: State, msg: Msg) {
         .FilterLog(text) => {
             s.log_filter = text.clone()
             s.log_up = 0.0
-            s.log_shown = if s.log_filter.is_empty() { [] } else { hemopod.seek.narrow_logs(s.lines, s.log_filter) }
+            reshow(mut s)
         }
     }
 }
@@ -787,7 +861,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
             if id != s.picked || (s.log_loaded && s.log_up > 0.0) { return false }
             if s.log_loaded && s.log_trouble.is_empty() && s.lines == lines { return false }
             s.lines = move lines
-            s.log_shown = if s.log_filter.is_empty() { [] } else { hemopod.seek.narrow_logs(s.lines, s.log_filter) }
+            reshow(mut s)
             s.log_loaded = true
             s.log_trouble = ""
             true
@@ -857,6 +931,11 @@ pub fn apply(mut s: State, move news: News) -> bool {
         }
         .Copied { said, ok } => {
             if ok { s.hint = said; s.hint_s = HINT_S } else { tell(mut s, "Could not copy: the clipboard is in use") }
+            true
+        }
+        .Saved { path, why } => {
+            if why.is_empty() { s.hint = "Saved log to ${path}"; s.hint_s = SAVED_HINT_S }
+            else { tell(mut s, "Could not save the log: ${why}") }
             true
         }
     }

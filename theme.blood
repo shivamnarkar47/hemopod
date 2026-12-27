@@ -68,6 +68,11 @@ pub struct Look {
     pub figure: ui.StyleId
     pub log: ui.StyleId
     pub log_err: ui.StyleId
+    /// Plain row background, and the subtle background of a matching line in Highlight mode.
+    pub log_plain: ui.StyleId
+    pub log_hit: ui.StyleId
+    /// Warm accent of a matching line.
+    pub log_hit_ink: ui.StyleId
     pub card: ui.StyleId
 }
 
@@ -88,6 +93,9 @@ pub fn look_of(mut v: ui.View<hemopod.model.Msg>) -> Look {
         figure: v.style(ink(26.0, ui.FACE_SEMIBOLD, text()))
         log: v.style(ink(LOG_PT, ui.FACE_MONO, text()))
         log_err: v.style(ink(LOG_PT, ui.FACE_MONO, ui.Color.from_rgb(0xe3c4c2, 1.0)))
+        log_plain: v.style(ui.Style {})
+        log_hit: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2c2022, 1.0)) })
+        log_hit_ink: v.style(ink(LOG_PT, ui.FACE_MONO, brand_pale()))
         card: v.style(ui.Style { bg: .Some(surface()), radius: CORNER, clip_children: true })
     }
 }

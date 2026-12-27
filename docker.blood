@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.wire.exchange; hemopod.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
-// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, Error, Meter, places(), places_on(), usual_places(), is_stopped(), list(), awake(), act(), remove(), tail(), meter(), cores_between(), Life, look()
+// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, LogSpec, Error, Meter, places(), places_on(), usual_places(), is_stopped(), list(), awake(), act(), remove(), tail(), meter(), cores_between(), Life, look()
 // [POS]: Docker Engine API client of hemopod. work.blood calls it from background tasks. It draws nothing, and never sends force.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.docker
@@ -467,15 +467,29 @@ priv fn remove_of(id: str) -> str needs { Engine } fails { Error } {
     ""
 }
 
-priv fn tail_of(id: str, count: u64) -> Vec<hemopod.logs.Line> from {} needs { Engine } fails { Error } {
-    let reply = reply_of(Engine.call("GET", "/containers/${id}/logs?stdout=1&stderr=1&tail=${count}", "", LOG_LIMIT)?)?
+/// What to read of one container's log: its last `tail` lines, with RFC3339 timestamps on request.
+@derive(Eq, Show)
+pub struct LogSpec {
+    pub id: str
+    pub tail: u64
+    pub timestamps: bool
+}
+
+/// The Engine API path for a log read.
+pub fn log_path(spec: LogSpec) -> str {
+    let stamp = if spec.timestamps { "&timestamps=1" } else { "" }
+    "/containers/${spec.id}/logs?stdout=1&stderr=1&tail=${spec.tail}${stamp}"
+}
+
+priv fn tail_of(spec: LogSpec) -> Vec<hemopod.logs.Line> from {} needs { Engine } fails { Error } {
+    let reply = reply_of(Engine.call("GET", log_path(spec), "", LOG_LIMIT)?)?
     hemopod.logs.lines_of(reply.body.view_of(), !reply.kind.contains("raw-stream"))
 }
 
-/// The newest log lines of container `id`, oldest first. Very long lines reduce how many come.
-pub fn tail(id: str) -> Vec<hemopod.logs.Line> from {} needs { Engine } fails { Error } {
-    try { tail_of(id, 500)? } catch {
-        Error.Large(_) => tail_of(id, 25)?
+/// The newest log lines of `spec.id`, oldest first. Very long lines reduce how many come.
+pub fn tail(spec: LogSpec) -> Vec<hemopod.logs.Line> from {} needs { Engine } fails { Error } {
+    try { tail_of(spec)? } catch {
+        Error.Large(_) => tail_of(LogSpec { id: spec.id.clone(), tail: 25, timestamps: spec.timestamps })?
         e => fail e
     }
 }

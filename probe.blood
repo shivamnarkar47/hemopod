@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.model; hemopod.work and hemopod.round (the loops); hemopod.docker (list, tail, meter, act, remove, places, Engine.Live); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks; hemopod.disk
-// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`, `probe all start|stop PROJECT [start|stop|restart|quit ID MS]`, `probe disk`, and with DOCKER_HOST set `probe remove ID`, `probe drop cache`, `probe drop image ID TAGS`, `probe drop volume NAME MADE`
+// [INPUT]: depends on hemopod.model; hemopod.work and hemopod.round (the loops); hemopod.docker (LogSpec, list, tail, meter, act, remove, places, Engine.Live); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks; hemopod.disk
+// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID [TAIL [1]]`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`, `probe all start|stop PROJECT [start|stop|restart|quit ID MS]`, `probe disk`, and with DOCKER_HOST set `probe remove ID`, `probe drop cache`, `probe drop image ID TAGS`, `probe drop volume NAME MADE`
 // [POS]: console face of the engine client, beside the window in main.blood. fake/e2e.mjs drives it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.probe
@@ -51,11 +51,16 @@ priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine, std.tasks.T
         if (std.sys.Env.var("DOCKER_HOST") ?? "").is_empty() { fail .Reply("drop wants DOCKER_HOST, so that it never deletes by accident") }
         return drop_one(args)?
     }
-    if args.len() != 2 { fail .Reply("usage: probe [logs|stats|start|stop|restart ID]") }
+    if args.len() < 2 { fail .Reply("usage: probe [logs|stats|start|stop|restart ID]") }
     if args[0] == "logs" {
-        for l in hemopod.docker.tail(args[1])? { out.push("${if l.err { "err" } else { "out" }}\t${l.text}\n") }
+        let spec = hemopod.docker.LogSpec {
+            id: args[1].clone(), tail: if args.len() >= 3 { std.num.parse_u64(args[2]) ?? hemopod.model.LOG_TAIL } else { hemopod.model.LOG_TAIL }
+            timestamps: args.len() >= 4 && args[3] == "1"
+        }
+        for l in hemopod.docker.tail(spec)? { out.push("${if l.err { "err" } else { "out" }}\t${l.text}\n") }
         return out
     }
+    if args.len() != 2 { fail .Reply("usage: probe [logs|stats|start|stop|restart ID]") }
     if args[0] == "stats" {
         let m = hemopod.docker.meter(args[1])?
         return "${m.used}\t${m.engine}\t${m.cpus}\t${m.memory}\n"
@@ -74,7 +79,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
     s.jobs.clear()
     let news = std.sync.Channel.new<hemopod.model.News>(64)
     let poke = std.sync.Channel.new<u8>(1)
-    let watch = std.sync.Channel.unbounded<str>()
+    let watch = std.sync.Channel.unbounded<hemopod.docker.LogSpec>()
     let deeds = std.sync.Channel.unbounded<hemopod.work.Deed>()
     let targets = std.sync.Channel.unbounded<Vec<str>>()
     let turns = std.sync.Channel.unbounded<hemopod.desktop.Turn>()
@@ -82,6 +87,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
     // Nothing here cleans up or opens a browser, so nobody reads these two.
     let chores = std.sync.Channel.unbounded<hemopod.disk.Chore>()
     let trips = std.sync.Channel.unbounded<str>()
+    let saves = std.sync.Channel.unbounded<hemopod.work.Save>()
     let steps = std.sync.Channel.unbounded<hemopod.round.Step>()
     scope {
         let polls = fork { hemopod.work.poll_loop(news, poke, std.sync.Atomic.new(false)) }
@@ -96,7 +102,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
         let left = !then.is_empty()
         let shown: u64 = 0
         while left || s.busy.len() > 0 {
-            for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, move job) }
+            for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, move job) }
             if left && (std.sys.Clock.now() - start) / 1_000_000 >= ms {
                 left = false
                 if then == "quit" { break }
@@ -135,6 +141,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
     std.sync.Channel.release(move calls)
     std.sync.Channel.release(move chores)
     std.sync.Channel.release(move trips)
+    std.sync.Channel.release(move saves)
     std.sync.Channel.release(move steps)
     out
 }

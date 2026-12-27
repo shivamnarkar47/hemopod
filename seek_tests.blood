@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.model; hemopod.seek
-// [OUTPUT]: provides tests of the container search, of the status chips, of a click on a port and of copying the log
+// [INPUT]: depends on hemopod.model; hemopod.seek; hemopod.logs.Line
+// [OUTPUT]: provides tests of the container search, of the status chips, of a click on a port, of copying the log and of its stderr and highlight modes
 // [POS]: test sibling of seek.blood, and of the shortcuts in model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.seek_tests
@@ -180,4 +180,26 @@ test "the log search matches every word in any case, keeps up with new lines, an
     hemopod.model.update(mut s, .FilterLog("error"))
     hemopod.model.update(mut s, .FilterLog(""))
     assert s.log_filter.is_empty() && s.log_shown.len() == 0
+}
+
+test "stderr, search and highlight compose and keep context lines visible" {
+    let lines: Vec<hemopod.logs.Line> = [
+        hemopod.logs.Line { text: "boot ok", err: false }
+        hemopod.logs.Line { text: "ERROR: timeout", err: true }
+        hemopod.logs.Line { text: "retry later", err: false }
+        hemopod.logs.Line { text: "ERROR: refused", err: true }
+    ]
+    // Filter mode: stderr and search both narrow.
+    let filtered = hemopod.seek.shown_logs(lines, "ERROR", hemopod.seek.LogMode { err_only: true, highlight: false })
+    assert filtered.len() == 2 && filtered[0].text == "ERROR: timeout" && !filtered[0].hit
+    // Highlight mode: keeps all stderr lines and marks the matches.
+    let marked = hemopod.seek.shown_logs(lines, "TIMEOUT", hemopod.seek.LogMode { err_only: true, highlight: true })
+    assert marked.len() == 2 && marked[0].hit && !marked[1].hit
+    // Highlight with all lines keeps context around a match.
+    let all = hemopod.seek.shown_logs(lines, "later", hemopod.seek.LogMode { err_only: false, highlight: true })
+    assert all.len() == 4 && all[2].hit && !all[0].hit
+    // Empty search in highlight mode marks nothing.
+    let none = hemopod.seek.shown_logs(lines, "", hemopod.seek.LogMode { err_only: false, highlight: true })
+    assert none.len() == 4
+    for l in none { assert !l.hit }
 }

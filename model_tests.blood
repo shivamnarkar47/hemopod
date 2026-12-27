@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.model
-// [OUTPUT]: provides tests of selection, questions, actions and removals on one container and on a project including restart all, groups, measurements, log following failure states and the splash clock
+// [INPUT]: depends on hemopod.model; hemopod.docker.LogSpec; hemopod.logs.Line
+// [OUTPUT]: provides tests of selection, questions, actions and removals on one container and on a project including restart all, groups, measurements, log following, log controls, saving, failure states and the splash clock
 // [POS]: test sibling of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model_tests
@@ -574,4 +574,85 @@ test "a failed removal says why and keeps the page open" {
     assert s.open && s.picked == "b2" && s.noticed
     assert s.notices[0] == "Could not remove db: it is not stopped" && hemopod.model.busy_with(s, "b2") is .None
     assert s.jobs[0] is .Poll
+}
+
+/// The last Watch job in `s.jobs`, or an empty spec.
+priv fn watched(s: hemopod.model.State) -> hemopod.docker.LogSpec {
+    let found = hemopod.docker.LogSpec { id: "", tail: 0, timestamps: false }
+    for j in s.jobs { if j is .Watch(spec) { found = spec.clone() } }
+    found
+}
+
+test "stderr only composes with the log search, copying and saving" {
+    let s = opened()
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [
+        hemopod.logs.Line { text: "boot ok", err: false }
+        hemopod.logs.Line { text: "ERROR: timeout", err: true }
+        hemopod.logs.Line { text: "retry", err: false }
+        hemopod.logs.Line { text: "ERROR: refused", err: true }
+    ] })
+    hemopod.model.update(mut s, .LogErrOnly)
+    assert s.log_err_only && s.log_shown.len() == 2
+    hemopod.model.update(mut s, .FilterLog("timeout"))
+    assert s.log_shown.len() == 1 && s.log_shown[0].text == "ERROR: timeout"
+    s.jobs.clear()
+    hemopod.model.update(mut s, .CopyLog)
+    let copy = if s.jobs[0] is .Copy { text, .. } { text.clone() } else { "" }
+    assert copy == "ERROR: timeout"
+    hemopod.model.update(mut s, .SaveLog)
+    let save = if s.jobs[1] is .SaveLog { stem, text } { "${stem}|${text}" } else { "" }
+    assert save == "hemopod-web|ERROR: timeout\n"
+    // Highlight keeps the other stderr line visible and marks the match.
+    hemopod.model.update(mut s, .LogHighlight)
+    assert s.log_highlight && s.log_shown.len() == 2 && s.log_shown[0].hit && !s.log_shown[1].hit
+    hemopod.model.update(mut s, .LogHighlight)
+    assert !s.log_highlight && s.log_shown.len() == 1
+    hemopod.model.update(mut s, .FilterLog(""))
+    assert s.log_shown.len() == 2
+    hemopod.model.update(mut s, .LogErrOnly)
+    assert !s.log_err_only && s.log_shown.len() == 0
+}
+
+test "timestamps toggle restarts the log read and clears stale lines" {
+    let s = opened()
+    assert s.log_spec.id == "a1" && s.log_spec.tail == 500 && !s.log_spec.timestamps
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("plain")] })
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogTimestamps)
+    assert watched(s).timestamps && watched(s).id == "a1"
+    assert s.lines.len() == 0 && !s.log_loaded
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("2026-01-01T12:00:00Z plain")] })
+    assert s.lines[0].text == "2026-01-01T12:00:00Z plain"
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogTimestamps)
+    assert !watched(s).timestamps && !s.log_loaded
+}
+
+test "load more steps up to 5000 and resets on another container" {
+    let s = opened()
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogMore)
+    assert watched(s).tail == 2000 && watched(s).id == "a1"
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogMore)
+    assert watched(s).tail == 5000
+    s.jobs.clear()
+    hemopod.model.update(mut s, .LogMore)
+    assert s.jobs.len() == 0 && s.log_spec.tail == 5000
+    // Closing and returning to the same container keeps its longer tail.
+    hemopod.model.update(mut s, .Close)
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("a1")))
+    assert watched(s).id == "a1" && watched(s).tail == 5000
+    // Switching to another container asks for the first step again.
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    assert watched(s).id == "b2" && watched(s).tail == 500
+}
+
+test "a saved log shows its path, and a failed save says why" {
+    let s = opened()
+    let _ = hemopod.model.apply(mut s, .Logged { id: "a1", lines: [line("one"), line("two")] })
+    assert hemopod.model.apply(mut s, .Saved { path: "C:/Users/ada/Downloads/hemopod-web-20260101-120000.log", why: "" })
+    assert s.hint.contains("Downloads/hemopod-web") && s.hint_s > 0.0 && !s.noticed
+    assert hemopod.model.apply(mut s, .Saved { path: "x", why: "disk full" })
+    assert s.noticed && s.notices[0] == "Could not save the log: disk full"
 }
