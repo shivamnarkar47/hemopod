@@ -116,6 +116,13 @@ priv struct WireImage {
     @std.Json(rename: "Containers") containers: i64 = -1
 }
 
+/// What GET /images/{id}/json returns. Unlike /system/df, Created is an RFC 3339 string there.
+@derive(std.Json)
+priv struct WireImageInspect {
+    @std.Json(rename: "Id") id: str
+    @std.Json(rename: "RepoTags") tags: Option<Vec<str>>
+}
+
 @derive(Copy, std.Json)
 priv struct WireUse {
     @std.Json(rename: "Size") size: i64 = -1
@@ -389,7 +396,7 @@ pub fn clear_cache() -> u64 needs { hemopod.docker.Engine } fails { hemopod.dock
 
 priv fn image_changed(t: ImageTarget) -> str needs { hemopod.docker.Engine } fails { hemopod.docker.Error } {
     let body = get("/images/${t.id}/json", CHECK_LIMIT)?
-    let now = try { std.json.decode<WireImage>(body)? } catch { std.json.Bad { field, expected, found, .. } =>
+    let now = try { std.json.decode<WireImageInspect>(body)? } catch { std.json.Bad { field, expected, found, .. } =>
         fail .Reply("image: field ${field ?? "?"} wants ${expected}, found ${found}")
     }
     let tags = real(now.tags)

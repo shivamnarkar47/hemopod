@@ -92,7 +92,11 @@ export function diskOf(rows, big) {
     if (kind === 'images' && name) {
       const one = d.images.find((i) => i.Id === name || i.RepoTags?.includes(name));
       if (!one) return no(404, `No such image: ${name}`);
-      if (method === 'GET' && tail === 'json') return { code: 200, body: one };
+      if (method === 'GET' && tail === 'json') {
+        // Docker sends an RFC 3339 string here, not the Unix timestamp of /system/df.
+        const { SharedSize: _, Containers: __, ...inspect } = one;
+        return { code: 200, body: { ...inspect, Created: new Date(one.Created * 1000).toISOString() } };
+      }
       if (method !== 'DELETE') return no(405, 'method not allowed');
       await new Promise((r) => setTimeout(r, state.pruneMs / 3));
       const force = /(^|&)force=(1|true)/.test(query);

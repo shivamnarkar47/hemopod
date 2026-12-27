@@ -24,7 +24,10 @@ pub fn folder_on(os: std.os.Os, app_data: str, home: str) -> str {
 /// Defaults for a missing or broken file.
 pub fn load(folder: str) -> Settings needs { std.sys.Fs } {
     if folder.is_empty() { return Settings {} }
-    let text = try { std.sys.Fs.read_text("${folder}/${FILE}")? } catch { _ => { return Settings {} } }
+    let text = try { std.sys.Fs.read_text("${folder}/${FILE}")? } catch {
+        std.sys.IoError { .. } => { return Settings {} }
+        std.Malformed { .. } => { return Settings {} }
+    }
     try { std.json.decode<Settings>(text)? } catch { std.json.Bad { .. } => Settings {} }
 }
 

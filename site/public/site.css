@@ -40,6 +40,7 @@ a.stamp:active:before,.get:active:before{background:#c0182f}
 .lockup{color:var(--red);font:400 60px/1 Anton,Impact,"Arial Narrow Bold",sans-serif;text-transform:uppercase;letter-spacing:.01em}
 .warn{color:var(--ink-2)}
 .warn strong{color:var(--red-light);font-weight:400}
+.elsewhere{border-left:2px solid var(--red);padding-left:1.5ch}
 .links{display:flex;gap:2ch}
 .whale{position:relative;width:464px;height:416px;justify-self:end}
 .whale svg,.whale canvas{position:absolute;inset:0;width:100%;height:100%}
