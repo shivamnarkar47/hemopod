@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.docker
-// [OUTPUT]: provides tests of reply parsing, ordering and failure mapping without an engine
+// [INPUT]: depends on hemopod.docker; std.bytes.Bytes
+// [OUTPUT]: provides tests of reply parsing, log requests, ordering and failure mapping without an engine
 // [POS]: test sibling of docker.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.docker_tests
@@ -145,4 +145,31 @@ test "the state of a container is read with its health and exit code" {
     assert looked(r#"{"Status":"paused","Health":{"Status":"unhealthy"}}"#)? == .Unhealthy
     assert looked(r#"{"Status":"restarting","ExitCode":1}"#)? == .Restarting
     provide { hemopod.docker.Engine.Canned("HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container: a\"}") } { assert hemopod.docker.look("a")? == .Gone }
+}
+
+test "a log read carries its tail and asks for timestamps only when on" {
+    let plain = hemopod.docker.LogSpec { id: "abc", tail: 500, timestamps: false }
+    let timed = hemopod.docker.LogSpec { id: "abc", tail: 2000, timestamps: true }
+    assert hemopod.docker.log_path(plain) == "/containers/abc/logs?stdout=1&stderr=1&tail=500"
+    assert hemopod.docker.log_path(timed) == "/containers/abc/logs?stdout=1&stderr=1&tail=2000&timestamps=1"
+}
+
+priv fn frame(stream: u8, text: str, mut out: std.bytes.Bytes) {
+    out.push_byte(stream)
+    out.push_bytes([0u8, 0u8, 0u8])
+    out.push_u32_be(text.len().to_u32())
+    out.push_str(text)
+}
+
+test "a log reply keeps stderr and timestamp prefixes" {
+    let b = std.bytes.Bytes.new()
+    frame(1, "2026-01-01T12:00:00Z ok\n", mut b)
+    frame(2, "bad line\n", mut b)
+    let body = b.into_str_lossy()
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 200 OK\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n${body}") } {
+        let lines = hemopod.docker.tail(hemopod.docker.LogSpec { id: "abc", tail: 500, timestamps: true })?
+        assert lines.len() == 2
+        assert lines[0].text == "2026-01-01T12:00:00Z ok" && !lines[0].err
+        assert lines[1].text == "bad line" && lines[1].err
+    }
 }

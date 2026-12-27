@@ -1,8 +1,15 @@
 // [INPUT]: depends on hemopod.docker.Container; hemopod.logs.Line; hemopod.model.Group; std.text.lower
-// [OUTPUT]: provides words_of(text), fits(container, words), narrow(groups, rows, text), count(groups), narrow_logs(lines, text)
-// [POS]: the search on the home page and inside a container's log. Pure. model.blood keeps the results in State.shown and State.log_shown.
+// [OUTPUT]: provides words_of(text), fits(container, words), narrow(groups, rows, text), count(groups), LogMode, shown_logs(lines, text, mode), narrow_logs(lines, text)
+// [POS]: the search on the home page and inside a container's log, with its stderr and highlight modes. Pure. model.blood keeps the results in State.shown and State.log_shown.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.seek
+
+/// How a log search shows its lines: stderr only, and whether matches are highlighted instead of filtered.
+@derive(Copy, Eq)
+pub struct LogMode {
+    pub err_only: bool = false
+    pub highlight: bool = false
+}
 
 /// The words of a search, in small letters.
 pub fn words_of(text: str) -> Vec<str> {
@@ -40,14 +47,22 @@ pub fn count(groups: Vec<hemopod.model.Group>) -> u64 {
     n
 }
 
-/// `lines` that hold every word of `text`, in any case.
-pub fn narrow_logs(lines: Vec<hemopod.logs.Line>, text: str) -> Vec<hemopod.logs.Line> {
+/// The log lines to show: stderr only when `mode.err_only`, and every word of `text` in any case.
+/// `mode.highlight` keeps the lines that do not match as context and marks the matches with `Line.hit`.
+pub fn shown_logs(lines: Vec<hemopod.logs.Line>, text: str, mode: LogMode) -> Vec<hemopod.logs.Line> {
     let words = words_of(text)
     let out: Vec<hemopod.logs.Line> = []
     for l in lines {
+        if mode.err_only && !l.err { continue }
         let body = std.text.lower(l.text)
-        let hit = for w in words { if !body.contains(w) { break false } } else { true }
-        if hit { out.push(hemopod.logs.Line { text: l.text.clone(), err: l.err }) }
+        let matched = for w in words { if !body.contains(w) { break false } } else { true }
+        if !mode.highlight && !matched { continue }
+        out.push(hemopod.logs.Line { text: l.text.clone(), err: l.err, hit: matched && mode.highlight && !words.is_empty() })
     }
     out
+}
+
+/// `lines` that hold every word of `text`, in any case.
+pub fn narrow_logs(lines: Vec<hemopod.logs.Line>, text: str) -> Vec<hemopod.logs.Line> {
+    shown_logs(lines, text, LogMode {})
 }

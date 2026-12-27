@@ -107,6 +107,20 @@ const cases = {
   async 'a vanished container says so'(e) {
     assert.match((await probe(e.host, 'start', 'gone')).err, /No such container: gone/);
   },
+  async 'a log read takes its tail and can ask for timestamps'(e) {
+    const plain = await probe(e.host, 'logs', web, '40');
+    assert.equal(plain.code, 0, plain.err);
+    assert.equal(plain.out.trimEnd().split('\n').length, 42);
+    assert.equal(plain.out.split('\n')[0], 'out\tline 2 of shop-web');
+    assert.ok(e.calls.includes(`GET /containers/${web}/logs?stdout=1&stderr=1&tail=40`));
+    const timed = await probe(e.host, 'logs', web, '20', '1');
+    assert.equal(timed.code, 0, timed.err);
+    const stamped = timed.out.trimEnd().split('\n');
+    assert.equal(stamped.length, 22);
+    assert.match(stamped[0], /^out\t\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z line \d+ of shop-web$/);
+    assert.match(stamped[stamped.length - 1], /^err\t\d{4}-\d\d-\d\dT/);
+    assert.ok(e.calls.includes(`GET /containers/${web}/logs?stdout=1&stderr=1&tail=20&timestamps=1`));
+  },
   async 'the group question is answered with Continue'(e) {
     e.state.question = { actions: ['Continue', 'Quit'], title: 'Group membership check', message: 'not a member', unhandled: false };
     assert.equal((await probe(e.host, 'question')).out, '\n');
@@ -129,10 +143,16 @@ const cases = {
 };
 
 await abandon();
-const results = await Promise.all(Object.entries(cases).map(async ([name, run], i) => {
-  const e = await startEngine(`hemopod_e2e_${process.pid}_${i}`);
-  try { await run(e); return [name, null]; } catch (err) { return [name, err]; } finally { await e.stop(); }
-}));
+// A dozen engines at a time keeps Windows named pipes and process spawns from crowding each other.
+const all = Object.entries(cases);
+const results = [];
+for (let at = 0; at < all.length; at += 12) {
+  const part = all.slice(at, at + 12).map(async ([name, run], j) => {
+    const e = await startEngine(`hemopod_e2e_${process.pid}_${at + j}`);
+    try { await run(e); return [name, null]; } catch (err) { return [name, err]; } finally { await e.stop(); }
+  });
+  results.push(...await Promise.all(part));
+}
 if (process.platform !== 'win32') fs.rmSync(nobody.place, { force: true });
 for (const [name, err] of results) console.log(err ? `FAIL ${name}\n     ${err.message}` : `ok   ${name}`);
 const failed = results.filter(([, err]) => err).length;

@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model (Msg, Pane, Peek, Graph, Series); hemopod.docker.Act; hemopod.theme; hemopod.board.lerp; ui.canvas
-// [OUTPUT]: provides glide, scroller, graph, meter, button, small_button, port, sign, SIGN, Tone
+// [OUTPUT]: provides glide, scroller, graph, meter, button, small_button, toggle, port, sign, SIGN, Tone
 // [POS]: the moving parts that home.blood, detail.blood and view.blood share
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.parts
@@ -156,6 +156,16 @@ pub fn small_button(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, on:
         v.text_box(key, label, .Hug, .Fixed(26.0), look)
         v.describe(ui.DISABLED, "")
     }
+}
+
+/// A compact flat button that shows whether a setting is on.
+pub fn toggle(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, on: bool, move msg: hemopod.model.Msg) {
+    let look = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), color: .Some(if on { hemopod.theme.text() } else { hemopod.theme.muted() })
+        bg: .Some(if on { hemopod.theme.raised() } else { ui.Color.clear() }), hover_bg: .Some(hemopod.theme.pressed())
+        radius: hemopod.theme.CORNER, opacity: if on { 1.0 } else { 0.7 }, pad: ui.Insets.xy(10.0, 5.0), animate: true
+    })
+    v.button_box(key, label, .Hug, .Fixed(26.0), look, move msg)
 }
 
 /// A published port that a click opens in the browser or copies. `text` is what it shows.
