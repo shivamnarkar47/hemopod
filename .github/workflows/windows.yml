@@ -115,7 +115,7 @@ jobs:
         run: |
           tag=$GITHUB_REF_NAME
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --verify-tag --title "Hemopod $tag" --notes '' ||
+            gh release create "$tag" --verify-tag --title "Hemopod $tag" --generate-notes ||
               gh release view "$tag" >/dev/null # Someone else made it in the meantime.
           fi
           # A setup that someone attached by hand stays as it is.

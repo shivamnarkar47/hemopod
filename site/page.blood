@@ -69,11 +69,11 @@ it also <a class="stamp" href="#engine">starts and stops</a> the Docker engine.<
 
 priv fn hero(version: str) -> str {
     let get = tabs("get", "Ways to install", [
-        ("Windows", get_box(SETUP, "Windows", "setup.exe, version ${version}, 3 MB. installs for your user only, without administrator rights.")),
+        ("Windows", get_box(SETUP, "Windows", "setup.exe, version ${version}, 3.5 MB. installs for your user only, without administrator rights.")),
         ("macOS", get_box(dmg(version), "macOS", "disk image, version ${version}, 2 MB. Apple silicon, macOS 15 or later. <a href=\"#install\">macOS blocks it at first</a>.")),
         ("Windows terminal", terminal()),
     ])
-    HERO.replace("{{get}}", get).replace("{{links}}", "${out_link(REPO, "GitHub")} ${out_link("${REPO}/releases", "Releases")}")
+    HERO.replace("{{get}}", get).replace("{{links}}", "${out_link(REPO, "GitHub")} ${out_link("${REPO}/releases", "Releases")} <a class=\"out\" href=\"#changelog\">Changelog <span aria-hidden=\"true\">↓</span></a>")
 }
 
 // ----------------------------------------------------------------------------
@@ -89,15 +89,17 @@ priv const MEMORY: str = r##"<table class="bars"><thead><tr><th scope="col">wind
 <p class="foot">rounded figures: working set on one Windows 11 PC with Docker Desktop 4.77 and 34 containers running. the engine needs the same memory either way and is not counted. yours will differ.</p>"##
 
 /// What the app does, each a name and a sentence.
-priv const FEATURES: [(str, str); 8] = [
+priv const FEATURES: [(str, str); 10] = [
     ("Compose projects", "containers stand together by project, each with its CPU and memory use."),
     ("your computer", "CPU, memory and free disk space of the whole machine, above the containers."),
-    ("live log", "follows the log of a container and keeps error output apart by colour. one click copies up to 500 lines."),
-    ("graphs", "CPU and memory of one container over time, with its image and ports."),
-    ("start, stop, restart", "one container, or a whole project in the start order of Compose. stop and restart ask first."),
-    ("ports and search", "click a port to open it in the browser. find a container by name, project or image."),
-    ("clean up", "clears the build cache and unused images after a question. volumes and containers are never deleted."),
-    ("crash alerts (Windows)", "with its window closed, an icon stays and tells you when a container crashes."),
+    ("search and status chips", "filter by All, Running, Stopped, Unhealthy or Restarting alongside Ctrl+F / Cmd+F text search."),
+    ("live log tools", "search with Filter or Highlight modes, toggle Stderr only and Timestamps, step tail 500 → 2000 → 5000, copy matches or save to Downloads."),
+    ("Inspect &amp; Open shell", "view env (secret-looking values masked by default), mounts, labels, restart policy and health output, or open a shell in your terminal."),
+    ("start, stop, restart", "one container, or a whole project in Compose order (Restart all stops in reverse, then starts forward). stop and restart ask first."),
+    ("remove stopped containers", "delete a stopped container or use Remove stopped on an unfolded Compose project. never forced, volumes are kept."),
+    ("disk cleanup", "clear build cache, unused images and unused local volumes (confirm by typing delete). every delete asks first and never forces."),
+    ("auto-updater", "checks GitHub Releases on startup and on demand, verifies SHA-256 digests, and installs/restarts on Windows (or opens the verified .dmg on macOS)."),
+    ("crash alerts (Windows)", "with its window closed, an icon stays and tells you when a container crashes, runs out of memory, loops or turns unhealthy."),
 ]
 
 priv const ENGINE: str = r##"<ol class="steps">
@@ -108,15 +110,17 @@ priv const ENGINE: str = r##"<ol class="steps">
 <p class="foot">on Windows, Hemopod uses a switch of Docker Desktop that Docker does not document. an update of Docker Desktop can change it. on macOS, Docker Desktop's own settings decide whether its window opens.</p>"##
 
 /// Each row: what, Docker Desktop, Hemopod.
-priv const COMPARE: [(str, bool, bool); 9] = [
+priv const COMPARE: [(str, bool, bool); 11] = [
     ("containers by Compose project", true, true),
     ("start, stop, restart, live log", true, true),
     ("start the engine at sign-in (Windows)", true, true),
     ("engine runs on after you quit", false, true),
     ("CPU, memory and disk of the computer", false, true),
-    ("clear unused images and build cache", true, true),
-    ("delete containers and volumes", true, false),
-    ("terminal and files in a container", true, false),
+    ("clear unused images, volumes and build cache", true, true),
+    ("delete stopped containers", true, true),
+    ("open a shell in a container", true, true),
+    ("SHA-256-verified in-app updates", true, true),
+    ("file browser inside a container", true, false),
     ("Kubernetes, extensions, settings", true, false),
 ]
 
@@ -156,6 +160,66 @@ priv fn install(version: str) -> str {
     ])
 }
 
+/// One GitHub release entry inside the Changelog tabs.
+priv fn release_panel(tag: str, date: str, badge: str, groups: Vec<(str, Vec<str>)>) -> str {
+    let head = "<div class=\"rel-head\"><span class=\"stamp\">${tag}</span><span class=\"rel-date\">${date}</span>${if badge.is_empty() { "" } else { "<span class=\"rel-tag\">${badge}</span>" }}${out_link("${REPO}/releases/tag/${tag}", "GitHub release")}</div>"
+    let body = ""
+    for (title, items) in groups {
+        body.push("<h3 class=\"rel-h\">${title}</h3><ul class=\"rel-list\">")
+        for item in items { body.push("<li>${item}</li>") }
+        body.push("</ul>")
+    }
+    "${head}${body}"
+}
+
+priv fn changelog() -> str {
+    tabs("log", "GitHub Releases changelog", [
+        ("0.0.5", release_panel("0.0.5", "2026-12-27", "latest", [
+            ("New", [
+                "<strong>Auto-updater:</strong> checks GitHub Releases silently after startup and on demand via <em>Check for updates</em> on Home, verifies SHA-256 digests over HTTPS, and installs/restarts on Windows (or opens the verified <code>.dmg</code> on macOS).",
+                "<strong>Volume deletion in Disk cleanup:</strong> unused local volumes can now be deleted safely with identity checks (name + <code>CreatedAt</code>), driver checks, container-in-use checks, and typed <code>delete</code> confirmation.",
+                "<strong>Safe deletion of stopped containers:</strong> non-force <code>DELETE /containers/{id}</code> with fresh state check and confirmation dialog (volumes are kept), on the container page and as <em>Remove stopped</em> on unfolded Compose projects.",
+                "<strong>Home status chips &amp; Restart all:</strong> filter by All, Running, Stopped, Unhealthy or Restarting, and restart an entire Compose project in reverse/forward order.",
+                "<strong>Log viewer upgrades:</strong> Stderr only and Timestamps toggles, tail stepping (<code>500 → 2000 → 5000</code>), Filter vs Highlight search modes, and Save log to Downloads.",
+                "<strong>Container Inspect tab &amp; Open shell:</strong> view env (secret-looking values masked by default with reveal toggle), mounts, labels, restart policy, entrypoint/cmd and healthcheck output, plus a guarded Open shell button.",
+                "<strong>Website-styled Windows installer:</strong> dark <code>#0a0a0a</code> / <code>#dc1f3a</code> wizard matching this page, with <code>/relaunch=1</code> for silent updates.",
+            ]),
+        ])),
+        ("0.0.4", release_panel("0.0.4", "2026-12-27", "", [
+            ("New", [
+                "Search bar inside every container's log viewer (multi-word, case-insensitive, <code>Ctrl+F</code> / <code>Cmd+F</code>, <code>Esc</code> to clear, and <em>Copy matches</em>).",
+                "Website automatically selects the download tab matching the visitor's OS.",
+            ]),
+            ("Fixed", [
+                "Fixed image deletion failing with <code>field Created wants i64, found Token.Str</code> when inspecting an image before deleting.",
+                "Cleared all remaining lint warnings in <code>events.blood</code>, <code>settings.blood</code> and <code>parts.blood</code> (wired port action labels for screen readers).",
+            ]),
+        ])),
+        ("0.0.3", release_panel("0.0.3", "2026-12-26", "", [
+            ("New", [
+                "<em>Start all</em> follows Compose dependency order, healthchecks and one-time jobs; <em>Stop all</em> goes in reverse.",
+                "<em>Clean up Docker</em> on the Disk card shows sizes, clears build cache and deletes unused images safely (volumes shown only).",
+                "Click a published port to open it in the browser (databases and brokers copy their address instead).",
+                "Container search (<code>Ctrl+F</code> / <code>Cmd+F</code>) and <em>Copy all</em> for logs up to 500 lines.",
+                "Windows tray icon keeps watching after closing the window and alerts on crashes, OOM, restart loops and unhealthy status.",
+            ]),
+        ])),
+        ("0.0.2", release_panel("0.0.2", "2026-12-26", "", [
+            ("New", [
+                "macOS support for Apple silicon (macOS 15 or later).",
+                "Stop or start a container from its tile on the home page, or a whole project with <em>Stop all</em> / <em>Start all</em>.",
+            ]),
+        ])),
+        ("0.0.1", release_panel("0.0.1", "2026-12-24", "first release", [
+            ("New", [
+                "Containers grouped by Compose project, with CPU, memory, live logs, start, stop and restart.",
+                "Starts and stops the Docker engine on Windows without Docker Desktop's window, including silent start at sign-in.",
+                "CPU, memory and free disk space of the PC.",
+            ]),
+        ])),
+    ])
+}
+
 // ----------------------------------------------------------------------------
 // The page
 // ----------------------------------------------------------------------------
@@ -185,11 +249,14 @@ pub fn render(version: str, code: str) -> str {
     out.push(hero(hemopod.site.html.esc(version)))
     out.push(band("light", "light", "<p><span class=\"stamp\">5.5×</span> less memory than Docker Desktop's window.</p>", MEMORY))
     out.push(band("app", "native app", "<p>drawn with Direct3D 12, or Metal on macOS. no browser inside.</p>", tabs("shots", "Screens of the app", [
-        ("container", shot("detail.png", "Hemopod's page of the container db: CPU and memory graphs, image, ports and log", "one container: figures, graphs and its live log.")),
-        ("home", shot("home.png", "Hemopod's home page: CPU, memory and disk of the computer, and the containers of the project shop with stop and start buttons", "every container by project, and the state of your computer.")),
+        ("home", shot("home.png", "Hemopod's home page: PC stats, search bar, status filter chips, update check, and containers grouped by project", "every container by project, status chips, updates and the state of your computer.")),
+        ("container", shot("detail.png", "Hemopod's page of one container: actions including Open shell, CPU and memory graphs, Log and Inspect tabs, and the two-row log search toolbar", "one container: graphs, Open shell and searchable live log with stderr, timestamps, tail and save.")),
+        ("inspect", shot("inspect.png", "Hemopod's Inspect tab: masked environment variables, mounts, labels, restart policy and health output", "container details with secret-looking env values masked by default.")),
+        ("cleanup", shot("cleanup.png", "Hemopod's Disk cleanup page: unused images, volumes and build cache", "unused images, local volumes and build cache with safe checks before every delete.")),
         ("splash", shot("splash.png", "Hemopod's opening animation: a red whale with a heartbeat above the name", "a drop falls and turns into the whale.")),
     ])))
-    out.push(band("features", "what it does", "<p>the things you open Docker Desktop for, on two pages.</p>", features()))
+    out.push(band("features", "what it does", "<p>the things you open Docker Desktop for, without its window.</p>", features()))
+    out.push(band("changelog", "changelog", "<p>every GitHub release from 0.0.1 to ${hemopod.site.html.esc(version)}.</p>${out_link("${REPO}/releases", "all releases")}", changelog()))
     out.push(band("engine", "engine without a window", "<p>starts and stops Docker's engine. on Windows this never opens Docker Desktop's window.</p>", ENGINE))
     out.push(band("code", "written in Blood", "<p>this function picks the program that turns the engine on or off on Windows.</p>${out_link("${REPO}/blob/main/desktop.blood", "desktop.blood")}", "<pre tabindex=\"0\"><code>${hemopod.site.html.blood(code)}</code></pre>"))
     out.push(band("compare", "side by side", "<p>for what Hemopod does not do, keep using Docker Desktop or the <code>docker</code> command.</p>", compare()))

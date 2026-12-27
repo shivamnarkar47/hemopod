@@ -56,7 +56,7 @@ a.stamp:active:before,.get:active:before{background:#c0182f}
 .foot{margin-top:1.6em;color:var(--ink-3);max-width:76ch}
 
 /* Tabs */
-.heads{display:none;gap:1.6em;margin-bottom:1.2em}
+.heads{display:none;flex-wrap:wrap;gap:1em 1.6em;margin-bottom:1.2em}
 .js .heads{display:flex}
 .js .panel:not([data-on]){display:none}
 .heads button{position:relative;padding-bottom:4px;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em}
@@ -100,6 +100,18 @@ thead th{color:var(--ink-3)}
 .features{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2em clamp(24px,4vw,56px);margin:0}
 dt{color:#fff}
 dd{margin:.2em 0 0;color:var(--ink-2)}
+
+/* Changelog */
+.rel-head{display:flex;flex-wrap:wrap;align-items:center;gap:.8em 1.6ch;margin-bottom:1.2em}
+.rel-date{color:var(--ink-2)}
+.rel-tag{border:1px solid var(--rule);padding:0 .6ch;font-size:.82em;color:var(--red-light);text-transform:uppercase;letter-spacing:.05em}
+.rel-h{margin:1.2em 0 .5em;color:#fff;font:500 .95em/1.3 "OpenMono Cond",var(--text);letter-spacing:.05em;text-transform:uppercase}
+.rel-list{margin:0;padding:0;list-style:none;display:grid;gap:.65em;max-width:74ch;color:var(--ink-2)}
+.rel-list li{position:relative;padding-left:2ch}
+.rel-list li:before{content:"—";position:absolute;left:0;color:var(--red-light)}
+.rel-list strong{color:#fff;font-weight:700}
+.rel-list code{color:#f2f2f2;background:var(--box);border:1px solid #262321;padding:0 .35ch;border-radius:2px;font-size:.92em}
+.rel-list em{color:#f2f2f2;font-style:normal}
 
 .steps{list-style:none;counter-reset:step;margin:0;padding:0;display:grid;gap:1.4em;max-width:72ch}
 .steps li{counter-increment:step;display:grid;grid-template-columns:4ch minmax(0,1fr)}
