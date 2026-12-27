@@ -17,7 +17,7 @@ const RUNNING: u8 = 1
 fn obey(mut s: hemopod.model.State, move msg: hemopod.model.Msg, mut c: ui.Cmds<hemopod.model.Msg>) {
     let asked = s.asking
     let checked = s.clean.asking
-    if msg is .Find { c.focus(hemopod.home.find_id()) }
+    if msg is .Find { c.focus(if s.open { hemopod.detail.find_id(s.picked) } else { hemopod.home.find_id() }) }
     hemopod.model.update(mut s, msg)
     if s.asking && !asked { c.focus(hemopod.view.cancel_id()) }
     if s.clean.asking && !checked { c.focus(hemopod.cleanup_view.first_id(s.clean)) }

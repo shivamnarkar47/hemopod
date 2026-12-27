@@ -30,7 +30,7 @@ members:
   splash.blood: opening animation of 2.9 s; a drop falls, turns into the whale, its pulse and the name appear; click, Esc, Enter or Space ends it
   splash_shape.blood: outlines of drop and whale with matching points, and their triangles; made by icon/shape.mjs
   home.blood: home page; CPU, memory and disk of this PC, then the containers by project, with stop and start on each tile and heading
-  detail.blood: page of one container; its project, actions, CPU and memory graphs, wrapped log
+  detail.blood: page of one container; its project, actions, CPU and memory graphs, searchable wrapped log
   parts.blood: spring scroller, graph, meter and buttons that the pages share
   board.blood: geometry of the home page as plain numbers; also gives view.blood the tile a page grows from
   theme.blood: colours, springs and text styles
@@ -46,7 +46,7 @@ members:
   desktop.blood: on Windows launches Docker Desktop's backend with --with-frontend=false, and `docker desktop stop`; answers its docker-users question over \\.\pipe\errorReporter; on macOS finds the docker client and runs its `desktop` command
   docker.blood: Engine API client; service Engine with a Live layer and a Canned test layer, list, act, tail, meter, error wording
   links.blood: what a click on a published port opens in the browser or copies; pure
-  seek.blood: the container search of the home page; pure
+  seek.blood: the container search of the home page and the log search; pure
   logs.blood: log frame splitting, escape code removal, wrapping
   wire.blood: one request over the local transport of the system; limits
   npipe.blood: kernel32 named pipe transport; one connection per request, with a time limit, a size limit and cancellation

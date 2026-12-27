@@ -78,3 +78,39 @@ test "the whole log is copied, and the word about it leaves by itself" {
     let _ = hemopod.model.apply(mut s, .Copied { said: "x", ok: false })
     assert s.noticed
 }
+
+test "the log search matches every word in any case, keeps up with new lines, and copies matches" {
+    let s = home()
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("web")))
+    let _ = hemopod.model.apply(mut s, .Logged {
+        id: "web"
+        lines: [
+            hemopod.logs.Line { text: "Server started on :8080", err: false }
+            hemopod.logs.Line { text: "ERROR: timeout reaching db", err: true }
+            hemopod.logs.Line { text: "ERROR: bad request", err: true }
+        ]
+    })
+    hemopod.model.update(mut s, .FilterLog("  TIMEOUT   error "))
+    assert s.log_shown.len() == 1 && s.log_shown[0].text == "ERROR: timeout reaching db"
+    // Copies only matched lines while filtering.
+    s.jobs.clear()
+    hemopod.model.update(mut s, .CopyLog)
+    let copy = if s.jobs[0] is .Copy { text, said } { "${text}|${said}" } else { "" }
+    assert copy == "ERROR: timeout reaching db|Copied 1 line"
+    // New log lines pass through the active filter.
+    let _ = hemopod.model.apply(mut s, .Logged {
+        id: "web"
+        lines: [
+            hemopod.logs.Line { text: "ERROR: timeout reaching db", err: true }
+            hemopod.logs.Line { text: "retry error: timeout again", err: true }
+        ]
+    })
+    assert s.log_shown.len() == 2
+    // Switching to another container clears the log search.
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("db")))
+    assert s.log_filter.is_empty() && s.log_shown.len() == 0
+    // Clearing the filter drops the cached slice.
+    hemopod.model.update(mut s, .FilterLog("error"))
+    hemopod.model.update(mut s, .FilterLog(""))
+    assert s.log_filter.is_empty() && s.log_shown.len() == 0
+}
