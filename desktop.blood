@@ -1,5 +1,5 @@
 // [INPUT]: depends on shell32 (ShellExecuteW); kernel32 (GetFileAttributesW); std.sys.Process and std.sys.Fs; hemopod.docker (Engine, reply_of); std.json; std.sys.utf8_to_utf16_nul
-// [OUTPUT]: provides launch(root, turn) -> why it failed or "", clients(home), run_client(), refusal(), complaint(), safe_id(id), shell(id) -> why it failed or "", QUESTIONS, START_NOTE, Turn, extern service Shell
+// [OUTPUT]: provides launch(root, turn) -> why it failed or "", clients(home), run_client(), refusal(), complaint(), safe_id(id), shell(id) -> why it failed or "", run_setup(path, args) -> why it failed or "", QUESTIONS, START_NOTE, Turn, extern service Shell
 // [POS]: starts and stops the engine of Docker Desktop, opens web addresses and interactive shells, and answers its startup questions. work.blood calls it from background tasks.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.desktop
@@ -129,6 +129,26 @@ pub fn browse(url: str) -> str needs { Shell, std.sys.Process } {
     cmd.timeout_ns = CLIENT_LIMIT_NS
     let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { kind, .. } => { return "cannot run open: ${kind}" } }
     if out.status is .Code { code: 0 } { "" } else { "macOS refused ${url}" }
+}
+
+/// Starts a downloaded installer without blocking or opening a console, and returns why it failed or "".
+pub fn run_setup(path: str, args: str) -> str needs { Shell, std.sys.Process } {
+    if std.os.target() is .Windows {
+        let verb = std.sys.utf8_to_utf16_nul("open")
+        let file = std.sys.utf8_to_utf16_nul(path)
+        let line = std.sys.utf8_to_utf16_nul(args)
+        let none = std.sys.utf8_to_utf16_nul("")
+        let code = Shell.execute(0, verb.view_of(), file.view_of(), line.view_of(), none.view_of(), SHOWN)
+        return if code > FAILED_TO { "" } else { "Windows refused to run the installer (code ${code})" }
+    }
+    if std.os.target() is .MacOs {
+        let cmd = std.sys.command("/usr/bin/open")
+        std.sys.arg(mut cmd, path)
+        cmd.timeout_ns = CLIENT_LIMIT_NS
+        let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { kind, .. } => { return "cannot open installer: ${kind}" } }
+        return if out.status is .Code { code: 0 } { "" } else { "macOS refused to open the installer" }
+    }
+    "hemopod cannot run installers on this system"
 }
 
 // ----------------------------------------------------------------------------

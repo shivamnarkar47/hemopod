@@ -1,0 +1,92 @@
+// [INPUT]: depends on hemopod.update
+// [OUTPUT]: provides tests for version parsing, release JSON decoding, URL allowlisting, digest checks and temp paths
+// [POS]: test sibling of update.blood
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.update_tests
+
+const HEX_A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const HEX_B: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "versions parse cleanly and reject prereleases or garbage" {
+    assert hemopod.update.parse_version("0.0.5") == .Some((0, 0, 5))
+    assert hemopod.update.parse_version(" v1.23.4 \n") == .Some((1, 23, 4))
+    for bad in ["", "0.0", "0.0.5-rc1", "0.0.5.1", "a.b.c", "-1.0.0"] {
+        assert hemopod.update.parse_version(bad) is .None
+    }
+    assert hemopod.update.is_newer("0.0.5", "0.0.4")
+    assert hemopod.update.is_newer("0.1.0", "0.0.9")
+    assert hemopod.update.is_newer("1.0.0", "0.99.99")
+    assert !hemopod.update.is_newer("0.0.4", "0.0.4")
+    assert !hemopod.update.is_newer("0.0.3", "0.0.4")
+    assert !hemopod.update.is_newer("bad", "0.0.4")
+}
+
+test "only trusted GitHub release URLs for the expected asset pass" {
+    let ok_win = "https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/setup.exe"
+    let ok_mac = "https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/Hemopod-0.0.5-macos-arm64.dmg"
+    assert hemopod.update.trusted_url(ok_win, "setup.exe")
+    assert hemopod.update.trusted_url(ok_mac, "Hemopod-0.0.5-macos-arm64.dmg")
+    for bad in [
+        "http://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/setup.exe",
+        "https://evil.example/shivamnarkar47/hemopod/releases/download/0.0.5/setup.exe",
+        "https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/other.exe",
+        "https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/../setup.exe",
+        "https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/setup.exe?x=1",
+        "https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/\"setup.exe"
+    ] { assert !hemopod.update.trusted_url(bad, "setup.exe") }
+}
+
+test "parse_release picks the matching OS asset and refuses missing digests or drafts" {
+    let body = "{\"tag_name\":\"0.0.5\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"setup.exe\",\"browser_download_url\":\"https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/setup.exe\",\"digest\":\"sha256:${HEX_A}\"},{\"name\":\"Hemopod-0.0.5-macos-arm64.dmg\",\"browser_download_url\":\"https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/Hemopod-0.0.5-macos-arm64.dmg\",\"digest\":\"sha256:${HEX_B}\"}]}"
+    let win = hemopod.update.parse_release(body, .Windows, "0.0.4")?
+    assert win is .Some(r) && r.version == "0.0.5" && r.asset == "setup.exe" && r.digest == HEX_A
+    let mac = hemopod.update.parse_release(body, .MacOs, "0.0.4")?
+    assert mac is .Some(r) && r.version == "0.0.5" && r.asset == "Hemopod-0.0.5-macos-arm64.dmg" && r.digest == HEX_B
+    assert hemopod.update.parse_release(body, .Windows, "0.0.5")? is .None
+    let draft = "{\"tag_name\":\"0.0.9\",\"draft\":true,\"assets\":[]}"
+    assert hemopod.update.parse_release(draft, .Windows, "0.0.4")? is .None
+    let no_digest = "{\"tag_name\":\"0.0.5\",\"assets\":[{\"name\":\"setup.exe\",\"browser_download_url\":\"https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/setup.exe\"}]}"
+    let failed = try { let _ = hemopod.update.parse_release(no_digest, .Windows, "0.0.4")?; "ok" } catch { hemopod.update.Fault { why } => why }
+    assert failed.contains("missing SHA-256")
+}
+
+test "certutil and shasum outputs yield lowercase 64-hex digests" {
+    let certutil = "SHA256 hash of setup.exe:\r\n${std.text.ascii_upper_str(HEX_A)}\r\nCertUtil: -hashfile command completed successfully.\r\n"
+    assert hemopod.update.parse_certutil_sha256(certutil) == HEX_A
+    assert hemopod.update.parse_certutil_sha256("no hash here") == ""
+    let shasum = "${std.text.ascii_upper_str(HEX_B)}  /tmp/Hemopod-0.0.5-macos-arm64.dmg\n"
+    assert hemopod.update.parse_shasum_sha256(shasum) == HEX_B
+    assert hemopod.update.parse_shasum_sha256("oops") == ""
+}
+
+test "safe_temp_path builds clean paths and rejects bad assets or versions" {
+    assert hemopod.update.safe_temp_path(r"C:\Users\ada\AppData\Local\Temp\", "0.0.5", "setup.exe") == r"C:\Users\ada\AppData\Local\Temp\hemopod-update-0.0.5-setup.exe"
+    assert hemopod.update.safe_temp_path("/tmp/", "0.0.5", "Hemopod-0.0.5-macos-arm64.dmg") == "/tmp/hemopod-update-0.0.5-Hemopod-0.0.5-macos-arm64.dmg"
+    assert hemopod.update.safe_temp_path("", "0.0.5", "setup.exe") == ""
+    assert hemopod.update.safe_temp_path("/tmp", "bad", "setup.exe") == ""
+    assert hemopod.update.safe_temp_path("/tmp", "0.0.5", "../evil.exe") == ""
+}
+
+test "update state transitions stay silent on background failure and walk check -> download -> ready" {
+    let s = hemopod.model.State {}
+    // Silent failure on automatic startup check.
+    assert !hemopod.model.apply(mut s, .Update(.Checked { release: .None, why: "offline" }))
+    assert !s.noticed && s.update == .Idle
+    // Manual check reports failures and up-to-date.
+    hemopod.model.update(mut s, .CheckUpdate)
+    assert s.update == .Checking && s.jobs.len() == 1
+    assert hemopod.model.apply(mut s, .Update(.Checked { release: .None, why: "" }))
+    assert s.update == .UpToDate && s.hint.contains("up to date")
+    // Available -> Downloading -> Ready -> Installing.
+    let rel = hemopod.update.Release { version: "0.0.5", url: "https://github.com/shivamnarkar47/hemopod/releases/download/0.0.5/setup.exe", asset: "setup.exe", digest: HEX_A }
+    assert hemopod.model.apply(mut s, .Update(.Checked { release: .Some(rel.clone()), why: "" }))
+    assert s.update is .Available(_)
+    s.jobs.clear()
+    hemopod.model.update(mut s, .StartUpdate)
+    assert s.update is .Downloading(_) && s.jobs.len() == 1
+    assert hemopod.model.apply(mut s, .Update(.Downloaded { version: "0.0.5", path: r"C:\tmp\setup.exe", why: "" }))
+    assert s.update is .Ready { .. }
+    s.jobs.clear()
+    hemopod.model.update(mut s, .InstallUpdate)
+    assert s.update == .Installing("0.0.5") && s.jobs.len() == 1
+}

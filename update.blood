@@ -1,0 +1,326 @@
+// [INPUT]: depends on std.json; std.sys.Process; std.sys.Fs; hemopod.desktop (Shell, run_setup)
+// [OUTPUT]: provides CURRENT, Release, Stage, Order, Outcome, parse_version, is_newer, asset_name_for, trusted_url, parse_digest, parse_release, parse_certutil_sha256, parse_shasum_sha256, safe_temp_path, check_latest, download, install
+// [POS]: checks GitHub Releases for a newer Hemopod, downloads and SHA-256-verifies the OS installer via built-in curl/certutil/shasum, and launches the verified installer without blocking the window. work.blood calls the I/O functions from a background loop.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+namespace hemopod.update
+
+/// Keep in sync with `version` in package.blood.
+pub const CURRENT: str = "0.0.5"
+priv const LATEST_URL: str = "https://api.github.com/repos/shivamnarkar47/hemopod/releases/latest"
+priv const DOWNLOAD_PREFIX: str = "https://github.com/shivamnarkar47/hemopod/releases/download/"
+priv const CHECK_TIMEOUT_NS: u64 = 15_000_000_000
+priv const DOWNLOAD_TIMEOUT_NS: u64 = 300_000_000_000
+priv const HASH_TIMEOUT_NS: u64 = 60_000_000_000
+
+// ----------------------------------------------------------------------------
+// Types
+// ----------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct Release {
+    pub version: str
+    pub url: str
+    pub asset: str
+    /// Expected lowercase 64-hex SHA-256 digest.
+    pub digest: str
+}
+
+@derive(Eq)
+pub enum Stage {
+    Idle
+    Checking
+    Available(Release)
+    Downloading(Release)
+    Ready { version: str, path: str }
+    Installing(str)
+    UpToDate
+}
+
+pub enum Order {
+    Check
+    Download(Release)
+    Install { version: str, path: str }
+}
+
+pub enum Outcome {
+    Checked { release: Option<Release>, why: str }
+    Downloaded { version: str, path: str, why: str }
+    Installed { version: str, why: str }
+}
+
+// ----------------------------------------------------------------------------
+// Pure parsing and safety checks
+// ----------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct WireAsset {
+    name: str = ""
+    browser_download_url: str = ""
+    digest: str = ""
+}
+
+@derive(std.Json)
+priv struct WireRelease {
+    tag_name: str = ""
+    draft: bool = false
+    prerelease: bool = false
+    assets: Option<Vec<WireAsset>>
+}
+
+priv fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+priv fn is_hex(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)) { return false }
+    }
+    true
+}
+
+/// Parses `0.0.5` or `v0.0.5` into `(major, minor, patch)`. Rejects prereleases and garbage.
+pub fn parse_version(text: str) -> Option<(u64, u64, u64)> {
+    let clean = text.trim()
+    let raw = if clean.starts_with("v") || clean.starts_with("V") { clean[1..clean.len()].clone() } else { clean.clone() }
+    let parts = raw.split(".")
+    if parts.len() != 3 { return .None }
+    if !is_digits(parts[0]) || !is_digits(parts[1]) || !is_digits(parts[2]) { return .None }
+    let maj = std.num.parse_u64(parts[0]) ?? return .None
+    let min = std.num.parse_u64(parts[1]) ?? return .None
+    let pat = std.num.parse_u64(parts[2]) ?? return .None
+    .Some((maj, min, pat))
+}
+
+/// True when `latest` is strictly newer than `current`.
+pub fn is_newer(latest: str, current: str) -> bool {
+    let .Some((a1, a2, a3)) = parse_version(latest) else { return false }
+    let .Some((b1, b2, b3)) = parse_version(current) else { return false }
+    if a1 != b1 { return a1 > b1 }
+    if a2 != b2 { return a2 > b2 }
+    a3 > b3
+}
+
+/// Expected GitHub release asset name for `os` and `version`.
+pub fn asset_name_for(os: std.os.Os, version: str) -> str {
+    if os is .Windows { return "setup.exe" }
+    if os is .MacOs { return "Hemopod-${version}-macos-arm64.dmg" }
+    ""
+}
+
+/// True only for an HTTPS download URL under this repo's releases for `asset`, with no shell/path junk.
+pub fn trusted_url(url: str, asset: str) -> bool {
+    if asset.is_empty() || !url.starts_with(DOWNLOAD_PREFIX) || !url.ends_with("/${asset}") { return false }
+    if url.contains("..") || url.contains("?") || url.contains("#") { return false }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c >= 127 || c == 34 || c == 39 || c == 92 { return false }
+    }
+    true
+}
+
+/// Extracts lowercase 64-hex SHA-256 from `"sha256:..."` (or `""` if missing or malformed).
+pub fn parse_digest(raw: str) -> str {
+    let trimmed = raw.trim()
+    let lower = std.text.ascii_lower_str(trimmed)
+    let hex = if lower.starts_with("sha256:") { lower[7..lower.len()].clone() } else { return "" }
+    if hex.len() == 64 && is_hex(hex) { hex } else { "" }
+}
+
+@derive(Eq, Show)
+pub struct Fault { pub why: str }
+
+/// Returns the newer verified release for `os` from GitHub's `/releases/latest` JSON, or `.None`.
+pub fn parse_release(body: str, os: std.os.Os, current: str) -> Option<Release> from {} fails { Fault } {
+    let w = try { std.json.decode<WireRelease>(body)? } catch {
+        std.json.Bad { expected, found, .. } => fail Fault { why: "bad release reply (wants ${expected}, found ${found})" }
+    }
+    if w.draft || w.prerelease { return .None }
+    let .Some((maj, min, pat)) = parse_version(w.tag_name) else { return .None }
+    let version = "${maj}.${min}.${pat}"
+    if !is_newer(version, current) { return .None }
+    let want = asset_name_for(os, version)
+    if want.is_empty() { return .None }
+    let assets = w.assets.clone() ?? []
+    for a in assets {
+        if a.name != want { continue }
+        if !trusted_url(a.browser_download_url, want) { fail Fault { why: "untrusted download URL" } }
+        let digest = parse_digest(a.digest)
+        if digest.is_empty() { fail Fault { why: "missing SHA-256 digest for ${want}" } }
+        return .Some(Release { version, url: a.browser_download_url.clone(), asset: want, digest })
+    }
+    .None
+}
+
+/// Extracts the 64-hex SHA-256 digest line from `certutil -hashfile <path> SHA256`.
+pub fn parse_certutil_sha256(out: str) -> str {
+    for line in out.lines() {
+        let stripped = line.replace(" ", "").trim().clone()
+        let lower = std.text.ascii_lower_str(stripped)
+        if lower.len() == 64 && is_hex(lower) { return lower }
+    }
+    ""
+}
+
+/// Extracts the 64-hex SHA-256 digest field from `shasum -a 256 <path>`.
+pub fn parse_shasum_sha256(out: str) -> str {
+    for line in out.lines() {
+        let parts = line.trim().split(" ")
+        if parts.len() == 0 { continue }
+        let lower = std.text.ascii_lower_str(parts[0])
+        if lower.len() == 64 && is_hex(lower) { return lower }
+    }
+    ""
+}
+
+/// Builds a safe temp path for a downloaded installer, or `""` if inputs are invalid.
+pub fn safe_temp_path(dir: str, version: str, asset: str) -> str {
+    if dir.is_empty() || parse_version(version) is .None { return "" }
+    if asset != "setup.exe" && asset != "Hemopod-${version}-macos-arm64.dmg" { return "" }
+    let trimmed = if dir.ends_with("/") || dir.ends_with("\\") { dir[0..dir.len() - 1].clone() } else { dir.clone() }
+    let sep = if trimmed.contains("\\") && !trimmed.contains("/") { "\\" } else { "/" }
+    "${trimmed}${sep}hemopod-update-${version}-${asset}"
+}
+
+// ----------------------------------------------------------------------------
+// Background I/O via built-in OS tools (curl, certutil / shasum)
+// ----------------------------------------------------------------------------
+
+priv fn curl_bin() -> str {
+    if std.os.target() is .Windows { "curl.exe" } else { "/usr/bin/curl" }
+}
+
+/// Queries GitHub Releases for a newer version than `current`.
+pub fn check_latest(current: str) -> Outcome needs { std.sys.Process } {
+    let cmd = std.sys.command(curl_bin())
+    std.sys.arg(mut cmd, "--fail")
+    std.sys.arg(mut cmd, "--silent")
+    std.sys.arg(mut cmd, "--show-error")
+    std.sys.arg(mut cmd, "--location")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "15")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "Accept: application/vnd.github+json")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "User-Agent: Hemopod/${current}")
+    std.sys.arg(mut cmd, LATEST_URL)
+    cmd.timeout_ns = CHECK_TIMEOUT_NS
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } => return .Checked { release: .None, why: "cannot run curl: ${kind}" }
+    }
+    if out.timed_out { return .Checked { release: .None, why: "update check timed out" } }
+    if !(out.status is .Code { code: 0 }) {
+        let msg = if out.stderr.trim().is_empty() { "could not reach GitHub Releases" } else { out.stderr.trim().lines()[0].clone() }
+        return .Checked { release: .None, why: msg }
+    }
+    try {
+        .Checked { release: parse_release(out.stdout, std.os.target(), current)?, why: "" }
+    } catch { Fault { why } => .Checked { release: .None, why } }
+}
+
+priv fn sha256_file(path: str) -> str needs { std.sys.Process } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("certutil.exe")
+        std.sys.arg(mut cmd, "-hashfile")
+        std.sys.arg(mut cmd, path)
+        std.sys.arg(mut cmd, "SHA256")
+        cmd.timeout_ns = HASH_TIMEOUT_NS
+        let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return "" }
+        if out.timed_out || !(out.status is .Code { code: 0 }) { return "" }
+        return parse_certutil_sha256(out.stdout)
+    }
+    if std.os.target() is .MacOs {
+        let cmd = std.sys.command("/usr/bin/shasum")
+        std.sys.arg(mut cmd, "-a")
+        std.sys.arg(mut cmd, "256")
+        std.sys.arg(mut cmd, path)
+        cmd.timeout_ns = HASH_TIMEOUT_NS
+        let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return "" }
+        if out.timed_out || !(out.status is .Code { code: 0 }) { return "" }
+        return parse_shasum_sha256(out.stdout)
+    }
+    ""
+}
+
+/// Removes a partial download if present. Returns false if the file could not be removed.
+priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Downloads `rel` into `temp_dir`, verifies its SHA-256 digest, and renames it into place.
+pub fn download(rel: Release, temp_dir: str) -> Outcome needs { std.sys.Process, std.sys.Fs } {
+    if !trusted_url(rel.url, rel.asset) {
+        return .Downloaded { version: rel.version.clone(), path: "", why: "untrusted download URL" }
+    }
+    if rel.digest.len() != 64 || !is_hex(rel.digest) {
+        return .Downloaded { version: rel.version.clone(), path: "", why: "missing SHA-256 digest" }
+    }
+    let dest = safe_temp_path(temp_dir, rel.version, rel.asset)
+    if dest.is_empty() {
+        return .Downloaded { version: rel.version.clone(), path: "", why: "no temp folder for the download" }
+    }
+    let part = "${dest}.part"
+    let _ = remove_quiet(part)
+    let cmd = std.sys.command(curl_bin())
+    std.sys.arg(mut cmd, "--fail")
+    std.sys.arg(mut cmd, "--silent")
+    std.sys.arg(mut cmd, "--show-error")
+    std.sys.arg(mut cmd, "--location")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "300")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, part)
+    std.sys.arg(mut cmd, rel.url)
+    cmd.timeout_ns = DOWNLOAD_TIMEOUT_NS
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = remove_quiet(part)
+            return .Downloaded { version: rel.version.clone(), path: "", why: "cannot run curl: ${kind}" }
+        }
+    }
+    if out.timed_out {
+        let _ = remove_quiet(part)
+        return .Downloaded { version: rel.version.clone(), path: "", why: "download timed out" }
+    }
+    if !(out.status is .Code { code: 0 }) {
+        let _ = remove_quiet(part)
+        let msg = if out.stderr.trim().is_empty() { "download failed" } else { out.stderr.trim().lines()[0].clone() }
+        return .Downloaded { version: rel.version.clone(), path: "", why: msg }
+    }
+    let got = sha256_file(part)
+    if got != std.text.ascii_lower_str(rel.digest) {
+        let _ = remove_quiet(part)
+        return .Downloaded { version: rel.version.clone(), path: "", why: "SHA-256 verification failed" }
+    }
+    let moved: Result<(), std.sys.IoError> = try std.sys.Fs.rename(part, dest)
+    if moved is .Err(_) {
+        let _ = remove_quiet(part)
+        return .Downloaded { version: rel.version.clone(), path: "", why: "could not save the downloaded installer" }
+    }
+    .Downloaded { version: rel.version.clone(), path: dest, why: "" }
+}
+
+/// Launches the already-verified installer at `path`.
+/// On Windows, Inno Setup runs silently, closes Hemopod, replaces it, and relaunches with `/relaunch=1`.
+/// On macOS, opens the verified `.dmg` so the user can drag Hemopod to Applications.
+pub fn install(version: str, path: str) -> Outcome needs { hemopod.desktop.Shell, std.sys.Process, std.sys.Fs } {
+    let exists: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(path)
+    if !(exists is .Ok(true)) {
+        return .Installed { version: version.clone(), why: "downloaded installer is missing" }
+    }
+    let args = if std.os.target() is .Windows { "/SILENT /NORESTART /relaunch=1" } else { "" }
+    .Installed { version: version.clone(), why: hemopod.desktop.run_setup(path, args) }
+}

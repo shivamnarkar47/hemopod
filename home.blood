@@ -321,6 +321,25 @@ priv fn find(s: hemopod.model.State, k: hemopod.theme.Look, mut v: ui.View<hemop
     v.row("find", ui.Box { h: .Fixed(FIND_H), align: .End, gap: 12.0 }) { mut v =>
         let look = v.style(ui.Style { bg: .Some(hemopod.theme.surface()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, color: .Some(hemopod.theme.text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
         v.field("q", "Search containers", s.filter, ui.FieldSpec { w: .Fixed(280.0), h: .Fixed(32.0), style: look }) { move text => .Filter(text) }
+        v.space()
+        match s.update {
+            .Idle => { hemopod.parts.small_button(mut v, "update_check", "Check for updates", true, .CheckUpdate) }
+            .UpToDate => { hemopod.parts.small_button(mut v, "update_check", "Up to date (${hemopod.update.CURRENT})", true, .CheckUpdate) }
+            .Checking => { v.text("update_state", "Checking for updates…", k.muted) }
+            .Available(rel) => {
+                v.text("update_state", "Hemopod ${rel.version} is available", k.strong)
+                hemopod.parts.small_button(mut v, "update_go", "Update", true, .StartUpdate)
+                hemopod.parts.small_button(mut v, "update_later", "Later", true, .DismissUpdate)
+            }
+            .Downloading(rel) => { v.text("update_state", "Downloading ${rel.version}…", k.muted) }
+            .Ready { version, .. } => {
+                let verb = if std.os.target() is .MacOs { "Open installer" } else { "Install & restart" }
+                v.text("update_state", "Hemopod ${version} verified", k.strong)
+                hemopod.parts.small_button(mut v, "update_install", verb, true, .InstallUpdate)
+                hemopod.parts.small_button(mut v, "update_later", "Later", true, .DismissUpdate)
+            }
+            .Installing(version) => { v.text("update_state", "Installing ${version}…", k.muted) }
+        }
     }
     // Esc clears the text search first, and only then the status chip.
     if !s.open && !s.asking && !s.clean.open {

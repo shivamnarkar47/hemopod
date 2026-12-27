@@ -14,6 +14,7 @@
 - Opens one container: live log, Inspect tab (env with secret masking, mounts, labels, restart policy, entrypoint/cmd, health output), CPU and memory graphs, image, ports, and "Open shell" (`docker exec -it <id> sh` in your terminal).
 - Starts and stops the Docker engine. On Windows this never opens Docker Desktop's window.
 - Can start the engine silently when you sign in to Windows. This is an option in the setup.
+- Checks GitHub Releases for newer versions automatically on startup (or via "Check for updates" on Home), downloads the OS installer over HTTPS, verifies its SHA-256 digest, and installs/restarts on Windows (or opens the verified `.dmg` on macOS).
 
 "Start all" follows the start order of Compose: it waits until a database is healthy or a migration has ended before it starts what needs them. One-time jobs that already ended well do not run again. "Stop all" goes the other way round. "Restart all" stops in reverse order and starts again in Compose order. If you quit Hemopod while a project starts, the containers that still wait stay stopped.
 
@@ -97,7 +98,7 @@ The website is also written in Blood. On Windows, `.\dev.ps1 site serve` builds 
 
 ## Release
 
-Set the version in `package.blood`, commit, and push a tag of the same name, such as `0.0.3`. GitHub Actions builds and checks both apps, adds `setup.exe` and the disk image to the release, and then publishes the website for it. To publish the website again without a release, run the workflow *Windows* by hand on `main`.
+Set the version in `package.blood` and `CURRENT` in `update.blood`, commit, and push a tag of the same name, such as `0.0.5`. GitHub Actions builds and checks both apps, adds `setup.exe` and the disk image to the release, and then publishes the website for it. To publish the website again without a release, run the workflow *Windows* by hand on `main`.
 
 [AGENTS.md](AGENTS.md) maps the source files.
 

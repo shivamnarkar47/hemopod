@@ -39,6 +39,7 @@ fn window(
     trips: std.sync.Channel<str>,
     saves: std.sync.Channel<hemopod.work.Save>,
     shells: std.sync.Channel<str>,
+    updates: std.sync.Channel<hemopod.update.Order>,
 ) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, hemopod.badge.Desk, hemopod.tray.Bar } {
     let r = ui.app.Runner.open<ui.app.Main, hemopod.model.Msg>()
     defer r.close()
@@ -79,7 +80,7 @@ fn window(
                 let _ = hemopod.model.apply(mut s, .Copied { said: said.clone(), ok })
                 r.invalidate(ui.app.MAIN)
             }
-            hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, move job)
+            hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, updates, move job)
         }
     }
     0
@@ -101,10 +102,11 @@ fn rest(
     trips: std.sync.Channel<str>,
     saves: std.sync.Channel<hemopod.work.Save>,
     shells: std.sync.Channel<str>,
+    updates: std.sync.Channel<hemopod.update.Order>,
 ) needs { std.sys.Clock, std.sys.Fs, hemopod.tray.Bar } {
     hemopod.resident.hide(mut beside, mut s)
     while !beside.wanted && !beside.quit {
-        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, move job) }
+        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, updates, move job) }
         hemopod.tray.wait(REST_MS)
         while move news.try_recv() is .Ok(found) { let _ = hemopod.model.apply(mut s, move found) }
         hemopod.resident.turn(mut beside, mut s, signs)
@@ -128,6 +130,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let instance = hemopod.tray.name_for(places, usual)
     let folder = hemopod.settings.folder_on(std.os.target(), std.sys.Env.var("LOCALAPPDATA") ?? "", home)
     let downloads = if mac { "${home}/Downloads" } else { "${std.sys.Env.var("USERPROFILE") ?? home}/Downloads" }
+    let temp_dir = if mac { std.sys.Env.var("TMPDIR") ?? "/tmp" } else { std.sys.Env.var("TEMP") ?? std.sys.Env.var("TMP") ?? home.clone() }
     provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, hemopod.npipe.Kernel, std.os.Libc, hemopod.host.Kernel, hemopod.desktop.Shell, hemopod.badge.Desk, hemopod.tray.Bar, std.sys.Process = std.sys.SystemProcess, std.sys.Fs = std.sys.SystemFs, hemopod.docker.Engine.Live(move places) } {
         if std.os.args().contains("--start-engine") {
             let why = hemopod.work.start_engine(root)
@@ -151,6 +154,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         let trips = std.sync.Channel.unbounded<str>()
         let saves = std.sync.Channel.unbounded<hemopod.work.Save>()
         let shells = std.sync.Channel.unbounded<str>()
+        let updates = std.sync.Channel.unbounded<hemopod.update.Order>()
         let code = scope {
             let polls = fork { hemopod.work.poll_loop(news, poke, quiet) }
             let logs = fork { hemopod.work.log_loop(news, watch) }
@@ -170,17 +174,18 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let tripper = fork { hemopod.work.trip_loop(news, trips) }
             let saver = fork { hemopod.work.save_loop(news, saves, downloads, home) }
             let sheller = fork { hemopod.work.shell_loop(news, shells) }
+            let updater = fork { hemopod.work.update_loop(news, updates, hemopod.update.CURRENT, temp_dir) }
             let ends = fork { hemopod.events.watch_loop(signs, quiet) }
             // Someone who turned animations off in Windows goes straight to the page.
             let s = hemopod.model.State { local, splash: if hemopod.badge.calm() { hemopod.model.SPLASH_S } else { 0.0 } }
             let beside = hemopod.resident.open(folder)
-            let code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells)
+            let code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, updates)
             while code == 0 && hemopod.resident.may_stay(beside) {
                 quiet.store(true, .Relaxed)
-                rest(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells)
+                rest(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, updates)
                 quiet.store(false, .Relaxed)
                 if beside.quit { break }
-                code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells)
+                code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, updates)
             }
             hemopod.tray.close()
             // Closed channels end the loops, and cancelling ends a request they still wait for.
@@ -195,6 +200,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             trips.close()
             saves.close()
             shells.close()
+            updates.close()
             news.close()
             signs.close()
             std.tasks.scope_token().cancel()
@@ -214,6 +220,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             std.tasks.Task.join_ok(move tripper)
             std.tasks.Task.join_ok(move saver)
             std.tasks.Task.join_ok(move sheller)
+            std.tasks.Task.join_ok(move updater)
             std.tasks.Task.join_ok(move ends)
             code
         }
@@ -230,6 +237,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         std.sync.Channel.release(move trips)
         std.sync.Channel.release(move saves)
         std.sync.Channel.release(move shells)
+        std.sync.Channel.release(move updates)
         code
     }
 }

@@ -89,6 +89,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
     let trips = std.sync.Channel.unbounded<str>()
     let saves = std.sync.Channel.unbounded<hemopod.work.Save>()
     let shells = std.sync.Channel.unbounded<str>()
+    let updates = std.sync.Channel.unbounded<hemopod.update.Order>()
     let steps = std.sync.Channel.unbounded<hemopod.round.Step>()
     scope {
         let polls = fork { hemopod.work.poll_loop(news, poke, std.sync.Atomic.new(false)) }
@@ -103,7 +104,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
         let left = !then.is_empty()
         let shown: u64 = 0
         while left || s.busy.len() > 0 {
-            for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, move job) }
+            for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, updates, move job) }
             if left && (std.sys.Clock.now() - start) / 1_000_000 >= ms {
                 left = false
                 if then == "quit" { break }
@@ -144,6 +145,7 @@ priv fn all(act: hemopod.docker.Act, project: str, then: str, id: str, ms: u64) 
     std.sync.Channel.release(move trips)
     std.sync.Channel.release(move saves)
     std.sync.Channel.release(move shells)
+    std.sync.Channel.release(move updates)
     std.sync.Channel.release(move steps)
     out
 }

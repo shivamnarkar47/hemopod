@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.docker (Container, Act, is_stopped, LogSpec, Inspect); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs (Line, file_stem); hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
+// [INPUT]: depends on hemopod.docker (Container, Act, is_stopped, LogSpec, Inspect); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs (Line, file_stem); hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek; hemopod.update
 // [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, LOG_TAIL, LOG_TAILS, more_tail, State, Ask, Errand, Target, Whom, Work, StatusFilter, Question, Msg, News, Job, Pane, Tab, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_remove(state, row), can_any(state, act, rows), can_remove_any(state, rows), working(state, rows), question(state), can_turn(state, turn), can_shell(state), hidden_env(key), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
-// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter, project restart, log search and controls, inspect tab, secret masking and open shell guard; no I/O: work for the background goes to State.jobs. Nothing is removed without a fixed set of targets and a yes.
+// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter, project restart, log search and controls, inspect tab, secret masking, open shell guard and update checks; no I/O: work for the background goes to State.jobs. Nothing is removed without a fixed set of targets and a yes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
 
@@ -113,6 +113,14 @@ pub enum Msg {
     Reveal
     /// Opens an interactive shell in the running open container.
     Shell
+    /// Checks GitHub Releases for a newer version.
+    CheckUpdate
+    /// Downloads and SHA-256-verifies the offered update.
+    StartUpdate
+    /// Runs the verified installer.
+    InstallUpdate
+    /// Hides the update prompt for now.
+    DismissUpdate
 }
 
 /// Resource use of one container. `cores` is `.None` until two readings exist.
@@ -151,6 +159,8 @@ pub enum News {
     Copied { said: str, ok: bool }
     /// The log was written to `path`, or `why` went wrong.
     Saved { path: str, why: str }
+    /// Result of checking, downloading or launching an update.
+    Update(hemopod.update.Outcome)
 }
 
 /// What a background task has to do.
@@ -175,6 +185,8 @@ pub enum Job {
     Copy { text: str, said: str }
     /// Writes `text` to a timestamped `.log` file for `stem`.
     SaveLog { stem: str, text: str }
+    /// Checks, downloads or installs a Hemopod update.
+    Update(hemopod.update.Order)
 }
 
 /// A container by its id. The name is for the user only.
@@ -320,6 +332,7 @@ pub struct State {
     /// A short word that leaves by itself, and the seconds it still has.
     pub hint: str = ""
     pub hint_s: f32 = 0.0
+    pub update: hemopod.update.Stage = .Idle
 
     /// Work the caller takes out and hands to the background.
     pub jobs: Vec<Job> = []
@@ -806,6 +819,30 @@ pub fn update(mut s: State, msg: Msg) {
             if !can_shell(s) { return }
             s.jobs.push(.Shell(s.picked.clone()))
         }
+        .CheckUpdate => {
+            if s.update is .Idle || s.update is .UpToDate {
+                s.update = .Checking
+                s.jobs.push(.Update(.Check))
+            }
+        }
+        .StartUpdate => {
+            if s.update is .Available(rel) {
+                let target = rel.clone()
+                s.update = .Downloading(rel.clone())
+                s.jobs.push(.Update(.Download(target)))
+            }
+        }
+        .InstallUpdate => {
+            if s.update is .Ready { version, path } {
+                let v = version.clone()
+                let p = path.clone()
+                s.update = .Installing(v.clone())
+                s.jobs.push(.Update(.Install { version: v, path: p }))
+            }
+        }
+        .DismissUpdate => {
+            if s.update is .Available(_) || s.update is .Ready { .. } || s.update is .UpToDate { s.update = .Idle }
+        }
     }
 }
 
@@ -1002,6 +1039,44 @@ pub fn apply(mut s: State, move news: News) -> bool {
             if why.is_empty() { s.hint = "Saved log to ${path}"; s.hint_s = SAVED_HINT_S }
             else { tell(mut s, "Could not save the log: ${why}") }
             true
+        }
+        .Update(outcome) => {
+            match move outcome {
+                .Checked { release, why } => {
+                    let manual = s.update is .Checking
+                    if !why.is_empty() {
+                        s.update = .Idle
+                        if manual { tell(mut s, "Update check failed: ${why}") }
+                        return manual
+                    }
+                    if move release is .Some(rel) { s.update = .Available(move rel); return true }
+                    if manual {
+                        s.update = .UpToDate
+                        s.hint = "Hemopod ${hemopod.update.CURRENT} is up to date"
+                        s.hint_s = HINT_S
+                        return true
+                    }
+                    false
+                }
+                .Downloaded { version, path, why } => {
+                    if !why.is_empty() {
+                        s.update = .Idle
+                        tell(mut s, "Could not download Hemopod ${version}: ${why}")
+                    } else { s.update = .Ready { version, path } }
+                    true
+                }
+                .Installed { version, why } => {
+                    if !why.is_empty() {
+                        s.update = .Idle
+                        tell(mut s, "Could not install Hemopod ${version}: ${why}")
+                    } else if std.os.target() is .MacOs {
+                        s.update = .Idle
+                        s.hint = "Opened Hemopod ${version} installer — drag it to Applications"
+                        s.hint_s = SAVED_HINT_S
+                    }
+                    true
+                }
+            }
         }
     }
 }
