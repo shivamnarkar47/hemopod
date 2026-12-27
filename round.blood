@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.order (Round and its steps); hemopod.docker (Engine, look, act); hemopod.model.News; std.sync.Channel; std.sys.Clock
 // [OUTPUT]: provides Call, Step, round_loop, crew_loop
-// [POS]: background side of "Start all" and "Stop all". One loop keeps every project on its way and does the waiting, three crew loops do the actions. work.blood runs the actions on single containers.
+// [POS]: background side of "Start all", "Stop all" and "Restart all". One loop keeps every project on its way and does the waiting, three crew loops do the actions. work.blood runs the actions on single containers.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.round
 
@@ -133,7 +133,15 @@ pub fn round_loop(news: std.sync.Channel<hemopod.model.News>, calls: std.sync.Ch
             for w in next.words { words.push(w.clone()) }
             for g in next.go { let _ = steps.try_send(Step { id: g.0.clone(), name: g.1.clone(), act: l.round.act }) }
         }
+        // A project restart starts in Compose order once its stop phase is through.
+        let finished: Vec<u64> = []
+        for i in 0..lives.len() { if hemopod.order.over(lives[i].round) { finished.push(i) } }
+        let again: Vec<hemopod.order.Round> = []
+        for i in finished {
+            if !lives[i].round.quit && lives[i].round.again.len() > 0 { again.push(lives[i].round.again[0].clone()) }
+        }
         lives.retain { l => !hemopod.order.over(l.round) }
+        for r in again { lives.push(Live { round: r.clone(), began: std.sys.Clock.now() }) }
         if words.len() > 0 && news.send(.Ordered(move words)).is_err() { return }
     }
 }

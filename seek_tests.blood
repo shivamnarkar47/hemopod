@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model; hemopod.seek
-// [OUTPUT]: provides tests of the container search, of a click on a port and of copying the log
+// [OUTPUT]: provides tests of the container search, of the status chips, of a click on a port and of copying the log
 // [POS]: test sibling of seek.blood, and of the shortcuts in model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.seek_tests
@@ -7,6 +7,25 @@ namespace hemopod.seek_tests
 priv fn box(id: str, project: str, image: str, state: str) -> hemopod.docker.Container {
     let ports: Vec<hemopod.docker.Port> = [hemopod.docker.Port { inside: 80, outside: 8080 }, hemopod.docker.Port { inside: 5432, outside: 5432 }]
     hemopod.docker.Container { id: id.clone(), name: "${project}-${id}", project: project.clone(), image: image.clone(), state: state.clone(), status: "", ports }
+}
+
+priv fn ailing(id: str, project: str, image: str) -> hemopod.docker.Container {
+    let c = box(id, project, image, "running")
+    c.status = "Up 5 minutes (unhealthy)"
+    c
+}
+
+priv fn yard() -> hemopod.model.State {
+    let s = hemopod.model.State {}
+    let _ = hemopod.model.apply(mut s, .Listed([
+        box("web", "shop", "nginx", "running")
+        ailing("api", "shop", "node")
+        box("db", "shop", "postgres", "exited")
+        box("cache", "maps", "redis", "restarting")
+        box("old", "maps", "nginx", "paused")
+    ]))
+    s.jobs.clear()
+    s
 }
 
 priv fn home() -> hemopod.model.State {
@@ -37,15 +56,63 @@ test "a new list goes through the search too" {
     assert hemopod.seek.count(s.shown) == 1 && s.shown[0].name == "lab"
 }
 
+test "status chips narrow by state and combine with the text search" {
+    let s = yard()
+    assert hemopod.seek.count_status(s.rows, .All) == 5
+    assert hemopod.seek.count_status(s.rows, .Running) == 2
+    assert hemopod.seek.count_status(s.rows, .Stopped) == 1
+    assert hemopod.seek.count_status(s.rows, .Unhealthy) == 1
+    assert hemopod.seek.count_status(s.rows, .Restarting) == 1
+    hemopod.model.update(mut s, .StatusFilter(.Running))
+    assert hemopod.seek.count(s.shown) == 2 && s.status_filter == .Running
+    hemopod.model.update(mut s, .StatusFilter(.Unhealthy))
+    assert hemopod.seek.count(s.shown) == 1 && s.rows[s.shown[0].live[0]].id == "api"
+    hemopod.model.update(mut s, .StatusFilter(.Restarting))
+    assert hemopod.seek.count(s.shown) == 1 && s.shown[0].name == "maps"
+    hemopod.model.update(mut s, .StatusFilter(.Stopped))
+    assert hemopod.seek.count(s.shown) == 1 && s.rows[s.shown[0].idle[0]].id == "db"
+    // The status chip and the words both have to fit.
+    hemopod.model.update(mut s, .StatusFilter(.Unhealthy))
+    hemopod.model.update(mut s, .Filter("shop"))
+    assert hemopod.seek.count(s.shown) == 1 && s.rows[s.shown[0].live[0]].id == "api"
+    hemopod.model.update(mut s, .Filter("maps"))
+    assert s.shown.len() == 0
+    // All clears the status chip but keeps the words.
+    hemopod.model.update(mut s, .StatusFilter(.All))
+    assert hemopod.seek.count(s.shown) == 2 && s.shown[0].name == "maps"
+    hemopod.model.update(mut s, .Filter(""))
+    assert hemopod.seek.count(s.shown) == 5
+}
+
+test "a new list goes through the status chip too" {
+    let s = yard()
+    hemopod.model.update(mut s, .StatusFilter(.Restarting))
+    let _ = hemopod.model.apply(mut s, .Listed([box("web", "lab", "x", "running"), box("cache", "maps", "x", "restarting")]))
+    assert hemopod.seek.count(s.shown) == 1 && s.shown[0].name == "maps"
+}
+
 test "nothing acts on a whole project while a search may hide a part of it" {
     let s = home()
     hemopod.model.update(mut s, .Filter("web"))
     hemopod.model.update(mut s, .Do { act: .Stop, whom: .Project(hemopod.model.key_of("shop")) })
     hemopod.model.update(mut s, .Do { act: .Start, whom: .Project(hemopod.model.key_of("shop")) })
+    hemopod.model.update(mut s, .Do { act: .Restart, whom: .Project(hemopod.model.key_of("shop")) })
     assert !s.asking && s.jobs.len() == 0
     // One container still asks for itself.
     hemopod.model.update(mut s, .Do { act: .Stop, whom: .Box(hemopod.model.key_of("web")) })
     assert s.asking
+}
+
+test "nothing acts on a whole project while a status chip hides part of it" {
+    let s = yard()
+    hemopod.model.update(mut s, .StatusFilter(.Running))
+    hemopod.model.update(mut s, .Do { act: .Stop, whom: .Project(hemopod.model.key_of("shop")) })
+    hemopod.model.update(mut s, .Do { act: .Start, whom: .Project(hemopod.model.key_of("shop")) })
+    hemopod.model.update(mut s, .Do { act: .Restart, whom: .Project(hemopod.model.key_of("shop")) })
+    assert !s.asking && s.jobs.len() == 0
+    hemopod.model.update(mut s, .StatusFilter(.All))
+    hemopod.model.update(mut s, .Do { act: .Restart, whom: .Project(hemopod.model.key_of("shop")) })
+    assert s.asking && hemopod.model.question(s).title == "Restart all of shop?"
 }
 
 test "a port opens or copies, and does nothing behind a question" {

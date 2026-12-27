@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.order; hemopod.docker.Container
-// [OUTPUT]: provides tests of the labels, of the start and stop order, of jobs, health, limits, failures, cycles and scale, and a simulated engine with random projects
+// [OUTPUT]: provides tests of the labels, of the start, stop and restart order, of jobs, health, limits, failures, cycles and scale, and a simulated engine with random projects
 // [POS]: test sibling of order.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.order_tests
@@ -289,6 +289,52 @@ test "a stop that fails does not keep the others up" {
     assert step(mut r, 0) == "go web; db waiting for web"
     hemopod.order.done(mut r, "web", false, 0)
     assert step(mut r, 0) == "go db"
+}
+
+// ----------------------------------------------------------------------------
+// Restart
+// ----------------------------------------------------------------------------
+
+test "a restart stops from the outside in, then starts in Compose order" {
+    let rows: Vec<hemopod.docker.Container> = [box("job", ""), up(box("db", "")), up(box("api", "db:service_started:false")), up(box("web", "api:service_started:false"))]
+    let r = hemopod.order.plan(.Restart, "p", rows, ["db", "api", "web"])
+    assert r.act == .Stop && r.restart && r.again.len() == 1
+    assert step(mut r, 0) == "go web; db waiting for api; api waiting for web"
+    did(mut r, "web")
+    assert step(mut r, 1) == "go api"
+    did(mut r, "api")
+    assert step(mut r, 2) == "go db"
+    did(mut r, "db")
+    assert hemopod.order.over(r)
+    let start = r.again[0].clone()
+    assert start.act == .Start && !start.restart
+    assert step(mut start, 0) == "go db; api waiting for db; web waiting for api"
+    did(mut start, "db")
+    assert step(mut start, 1) == "go api"
+    did(mut start, "api")
+    assert step(mut start, 2) == "go web"
+    did(mut start, "web")
+    assert hemopod.order.over(start)
+}
+
+test "a restart runs a job that ended well the last time and waits for its end" {
+    let rows: Vec<hemopod.docker.Container> = [box("migrate", ""), box("web", "migrate:service_completed_successfully:false")]
+    let r = hemopod.order.plan(.Restart, "p", rows, ["migrate", "web"])
+    let start = r.again[0].clone()
+    assert hemopod.order.wanted(start).len() == 0
+    assert step(mut start, 0) == "go migrate; web waiting for migrate"
+    did(mut start, "migrate")
+    says(mut start, "migrate", .Ended(0))
+    assert step(mut start, 1) == "go web"
+}
+
+test "giving up on a restart names the restart" {
+    let r = hemopod.order.plan(.Restart, "p", [box("db", ""), box("web", "db:service_started:false")], ["db", "web"])
+    let words = hemopod.order.give_up(mut r, "no engine")
+    assert r.quit
+    let told = ""
+    for w in words { if w is .Told(t) { told = t.clone() } }
+    assert told.contains("p: the restart was given up, because no engine")
 }
 
 // ----------------------------------------------------------------------------

@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.docker.Container; hemopod.logs.Line; hemopod.model.Group; std.text.lower
-// [OUTPUT]: provides words_of(text), fits(container, words), narrow(groups, rows, text), count(groups), narrow_logs(lines, text)
-// [POS]: the search on the home page and inside a container's log. Pure. model.blood keeps the results in State.shown and State.log_shown.
+// [INPUT]: depends on hemopod.docker.Container; hemopod.logs.Line; hemopod.model (Group, StatusFilter, is_up); std.text.lower
+// [OUTPUT]: provides words_of(text), fits(container, words), matches_status(container, status), narrow(groups, rows, text, status), count(groups), count_status(rows, status), narrow_logs(lines, text)
+// [POS]: the search and status chips on the home page and the search inside a container's log. Pure. model.blood keeps the results in State.shown and State.log_shown.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.seek
 
@@ -20,15 +20,27 @@ pub fn fits(c: hemopod.docker.Container, words: Vec<str>) -> bool {
     true
 }
 
-/// `groups` with only the rows that fit `text`. A project without any goes away.
-pub fn narrow(groups: Vec<hemopod.model.Group>, rows: Vec<hemopod.docker.Container>, text: str) -> Vec<hemopod.model.Group> {
+/// True when the status of `c` matches the chosen chip.
+/// Running includes containers that are up but unhealthy; Stopped is what is not up; Unhealthy is a running container marked so by the engine.
+pub fn matches_status(c: hemopod.docker.Container, status: hemopod.model.StatusFilter) -> bool {
+    match status {
+        .All => true
+        .Running => c.state == "running"
+        .Stopped => !hemopod.model.is_up(c)
+        .Unhealthy => c.state == "running" && c.status.contains("(unhealthy)")
+        .Restarting => c.state == "restarting"
+    }
+}
+
+/// `groups` with only the rows that fit both `text` and `status`. A project without any goes away.
+pub fn narrow(groups: Vec<hemopod.model.Group>, rows: Vec<hemopod.docker.Container>, text: str, status: hemopod.model.StatusFilter) -> Vec<hemopod.model.Group> {
     let words = words_of(text)
     let out: Vec<hemopod.model.Group> = []
     for g in groups {
         let live: Vec<u64> = []
         let idle: Vec<u64> = []
-        for i in g.live { if fits(rows[i], words) { live.push(i) } }
-        for i in g.idle { if fits(rows[i], words) { idle.push(i) } }
+        for i in g.live { if fits(rows[i], words) && matches_status(rows[i], status) { live.push(i) } }
+        for i in g.idle { if fits(rows[i], words) && matches_status(rows[i], status) { idle.push(i) } }
         if live.len() + idle.len() > 0 { out.push(hemopod.model.Group { name: g.name.clone(), live, idle }) }
     }
     out
@@ -37,6 +49,13 @@ pub fn narrow(groups: Vec<hemopod.model.Group>, rows: Vec<hemopod.docker.Contain
 pub fn count(groups: Vec<hemopod.model.Group>) -> u64 {
     let n: u64 = 0
     for g in groups { n += g.live.len() + g.idle.len() }
+    n
+}
+
+/// How many of `rows` match `status`, for the count on a chip.
+pub fn count_status(rows: Vec<hemopod.docker.Container>, status: hemopod.model.StatusFilter) -> u64 {
+    let n: u64 = 0
+    for c in rows { if matches_status(c, status) { n += 1 } }
     n
 }
 

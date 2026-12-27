@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.docker (Container, Act); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line; hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
-// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
-// [POS]: view state of hemopod and every rule that changes it. No I/O: work for the background goes to State.jobs.
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, StatusFilter, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
+// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter and project restart; no I/O: work for the background goes to State.jobs.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
 
@@ -26,6 +26,20 @@ pub enum Pane { Home, Rail, Log, Clean, CleanAsk }
 
 @derive(Copy, Eq)
 pub enum Graph { PcCpu, PcMemory, BoxCpu, BoxMemory }
+
+/// The quick status filter beside the search of the home page.
+@derive(Copy, Eq)
+pub enum StatusFilter { All, Running, Stopped, Unhealthy, Restarting }
+
+/// The title of the chip of `f`.
+pub fn StatusFilter.label(f: StatusFilter) -> str {
+    match f { .All => "All", .Running => "Running", .Stopped => "Stopped", .Unhealthy => "Unhealthy", .Restarting => "Restarting" }
+}
+
+/// The word of `f` in a sentence, or "" for All.
+pub fn StatusFilter.word(f: StatusFilter) -> str {
+    match f { .All => "", .Running => "running", .Stopped => "stopped", .Unhealthy => "unhealthy", .Restarting => "restarting" }
+}
 
 /// The sample under the pointer, counted back from the newest.
 @derive(Copy, Eq)
@@ -67,6 +81,8 @@ pub enum Msg {
     CopyLog
     /// Typed in the search field of the home page.
     Filter(str)
+    /// Picked a status chip on the home page. All clears the status filter.
+    StatusFilter(StatusFilter)
     /// Typed in the search field of the open log.
     FilterLog(str)
     /// Sends the keyboard to the active search field. main.blood does it.
@@ -231,8 +247,9 @@ pub struct State {
     pub look: Option<Peek> = .None
     pub clean: hemopod.cleanup.Page = hemopod.cleanup.Page {}
 
-    /// The search on the home page, and what it leaves of `groups`.
+    /// The search and the status chip on the home page, and what they leave of `groups`.
     pub filter: str = ""
+    pub status_filter: StatusFilter = .All
     pub shown: Vec<Group> = []
     /// A short word that leaves by itself, and the seconds it still has.
     pub hint: str = ""
@@ -357,6 +374,9 @@ pub fn question(s: State) -> Question {
             if !e.project.is_empty() {
                 let n = e.targets.len()
                 let late = waiting(s, [i for i in 0..s.rows.len() if s.rows[i].project == e.project])
+                if e.act == .Restart {
+                    return Question { verb, title: "${verb} all of ${e.project}?", what: "This stops ${count(n)} and starts ${if n == 1 { "it" } else { "them" }} again in their Compose order.${if late > 0 { " What still waits to start stays stopped." } else { "" }} Other projects keep running." }
+                }
                 return Question { verb, title: "${verb} all of ${e.project}?", what: "This stops ${count(n)}. ${if n == 1 { "It stays" } else { "They stay" }} stopped until you start ${if n == 1 { "it" } else { "them" }} again.${if late > 0 { " What still waits to start stays stopped." } else { "" }} Other projects keep running." }
             }
             let what = if e.act == .Restart { "It is unavailable until it is up again. The other containers keep running." }
@@ -525,8 +545,8 @@ pub fn update(mut s: State, msg: Msg) {
         }
         .Do { act, whom } => {
             if s.asking || s.clean.open { return }
-            // A search hides part of a project, and a click must not reach what is hidden.
-            if whom is .Project(_) && !s.filter.is_empty() { return }
+            // A search or a status chip hides part of a project, and a click must not reach what is hidden.
+            if whom is .Project(_) && (!s.filter.is_empty() || s.status_filter != .All) { return }
             let targets = targets_of(s, act, whom)
             if targets.len() == 0 { return }
             let project = ""
@@ -567,7 +587,12 @@ pub fn update(mut s: State, msg: Msg) {
         .Filter(text) => {
             s.filter = text.clone()
             s.home_y = 0.0
-            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter)
+            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter, s.status_filter)
+        }
+        .StatusFilter(status) => {
+            s.status_filter = status
+            s.home_y = 0.0
+            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter, s.status_filter)
         }
         .FilterLog(text) => {
             s.log_filter = text.clone()
@@ -649,7 +674,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
             if !settled && s.loaded && s.trouble.is_empty() && s.rows == rows { return false }
             s.groups = groups(rows)
             s.rows = move rows
-            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter)
+            s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter, s.status_filter)
             s.loaded = true
             s.trouble = ""
             follow(mut s)
