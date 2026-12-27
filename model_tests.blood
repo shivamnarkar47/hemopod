@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model
-// [OUTPUT]: provides tests of selection, questions, actions on one container and on a project, groups, measurements, log following failure states and the splash clock
+// [OUTPUT]: provides tests of selection, questions, actions on one container and on a project including restart all, groups, measurements, log following failure states and the splash clock
 // [POS]: test sibling of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model_tests
@@ -300,6 +300,38 @@ test "start all starts the stopped containers of a project at once" {
     let _ = hemopod.model.apply(mut s, .Listed([boxed("m1", "maps", "exited"), boxed("s1", "shop", "exited"), boxed("s2", "shop", "created")]))
     hemopod.model.update(mut s, all(.Start, "shop"))
     assert !s.asking && sent(s) == "start s1, start s2"
+}
+
+test "restart all asks in its own words, then stops before starting in order" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Restart, "shop"))
+    let q = hemopod.model.question(s)
+    assert s.asking && sent(s) == ""
+    assert q.verb == "Restart" && q.title == "Restart all of shop?"
+    assert q.what.contains("3 running containers") && q.what.contains("starts them again in their Compose order")
+    hemopod.model.update(mut s, .Confirm)
+    assert s.jobs.len() == 1 && s.busy.len() == 3
+    assert sent(s) == "stop s1, stop s2, stop s3"
+    let round = if s.jobs[0] is .Order(r) { r.clone() } else { hemopod.order.plan(.Stop, "shop", [], []) }
+    assert round.restart && round.act == .Stop && !hemopod.order.over(round)
+    assert round.again.len() == 1
+    let start = round.again[0].clone()
+    assert start.act == .Start && start.restart == false
+    let chosen: Vec<str> = [m.id.clone() for m in start.members if m.chosen]
+    assert chosen == ["s1", "s2", "s3"]
+}
+
+test "a cancelled project restart does nothing, and a question follows a new list" {
+    let s = home()
+    hemopod.model.update(mut s, all(.Restart, "shop"))
+    hemopod.model.update(mut s, .Cancel)
+    hemopod.model.update(mut s, .Confirm)
+    assert !s.asking && s.jobs.len() == 0
+    hemopod.model.update(mut s, all(.Restart, "shop"))
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("m1", "maps", "running"), boxed("s1", "shop", "exited"), boxed("s2", "shop", "running"), boxed("s3", "shop", "running"), boxed("s4", "shop", "exited")]))
+    assert s.asking && hemopod.model.question(s).what.contains("2 running containers")
+    hemopod.model.update(mut s, .Confirm)
+    assert sent(s) == "stop s2, stop s3"
 }
 
 test "a yes reaches only the containers it was asked for" {
