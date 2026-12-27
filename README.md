@@ -8,20 +8,20 @@
 
 - Shows all containers grouped by Compose project, with the CPU and memory use of each.
 - Shows CPU, memory and free disk space of the computer.
-- Stops or starts a container from its tile, or a whole project at once. Stopping asks first.
-- Opens one container: live log, graphs, image, ports. Start, stop and restart; stop and restart ask first.
+- Filters containers by search (`Ctrl+F` / `Cmd+F`) and quick status chips (All, Running, Stopped, Unhealthy, Restarting).
+- Stops, starts or restarts a container from its tile, or a whole Compose project at once. Stop and restart ask first.
+- Removes stopped containers safely (from the container page or "Remove stopped" on an unfolded Compose project), never forcing a delete and always keeping volumes.
+- Opens one container: live log, Inspect tab (env with secret masking, mounts, labels, restart policy, entrypoint/cmd, health output), CPU and memory graphs, image, ports, and "Open shell" (`docker exec -it <id> sh` in your terminal).
 - Starts and stops the Docker engine. On Windows this never opens Docker Desktop's window.
 - Can start the engine silently when you sign in to Windows. This is an option in the setup.
 
-"Start all" follows the start order of Compose: it waits until a database is healthy or a migration has ended before it starts what needs them. One-time jobs that already ended well do not run again. "Stop all" goes the other way round. If you quit Hemopod while a project starts, the containers that still wait stay stopped.
+"Start all" follows the start order of Compose: it waits until a database is healthy or a migration has ended before it starts what needs them. One-time jobs that already ended well do not run again. "Stop all" goes the other way round. "Restart all" stops in reverse order and starts again in Compose order. If you quit Hemopod while a project starts, the containers that still wait stay stopped.
 
-Click a port of a container to open it in the browser; the port of a database or a broker is copied as an address instead. Ctrl+F (Cmd+F on macOS) searches by name, project or image. "Copy all" copies the log, up to its last 500 lines.
+Click a port of a container to open it in the browser; the port of a database or a broker is copied as an address instead. Ctrl+F (Cmd+F on macOS) searches containers on Home or log lines inside an open container. Inside the Log tab you can switch between Filter and Highlight modes, toggle Stderr only and Timestamps, load more lines (`500` → `2000` → `5000`), copy matches or all lines, and save the shown log to a timestamped file in Downloads.
 
-"Clean up Docker", on the Disk card, shows what images, volumes and build cache take up. It clears the build cache and deletes images that no container uses, after a question. It never forces a delete. Volumes are shown but not deleted.
+"Clean up Docker", on the Disk card, shows what images, volumes and build cache take up. It clears the build cache, deletes images that no container uses, and deletes unused local volumes after you type `delete` to confirm. It never forces a delete.
 
 On Windows, Hemopod keeps watching after you close its window: its icon stays in the notification area, and it tells you when a container crashes, runs out of memory, keeps restarting or turns unhealthy. Containers that you stop yourself are not reported. Turn this off in the icon's menu, or choose Quit Hemopod there to end it.
-
-It does not delete containers or volumes.
 
 | Home | One container |
 | --- | --- |
@@ -40,9 +40,9 @@ Hemopod replaces Docker Desktop's window, not its engine. Docker Desktop stays i
 | Containers by Compose project | yes | yes |
 | Start, stop, restart, live log, CPU and memory | yes | yes |
 | CPU, memory and disk of the whole computer | no | yes |
-| Delete containers | yes | no |
-| Images, volumes and builds | yes | shows their size, deletes unused images and the build cache |
-| Terminal and files inside a container | yes | no |
+| Delete containers | yes | stopped containers only, never forced, keeps volumes |
+| Images, volumes and builds | yes | shows their size, deletes unused images, unused local volumes (confirm by typing `delete`) and the build cache |
+| Terminal and files inside a container | yes | "Open shell" launches `docker exec` in your terminal |
 | Kubernetes, extensions, engine settings and updates | yes | no |
 | Systems | Windows, macOS, Linux | Windows, macOS (Apple silicon) |
 
