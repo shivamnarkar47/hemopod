@@ -63,11 +63,13 @@ pub enum Msg {
     Clean(hemopod.cleanup.Act)
     /// Opens or copies the published port `outside` of the container whose `key_of` this is.
     Port { key: u64, outside: u64 }
-    /// Copies every line of the open log.
+    /// Copies every shown line of the open log.
     CopyLog
     /// Typed in the search field of the home page.
     Filter(str)
-    /// Sends the keyboard to that field. main.blood does it.
+    /// Typed in the search field of the open log.
+    FilterLog(str)
+    /// Sends the keyboard to the active search field. main.blood does it.
     Find
 }
 
@@ -198,6 +200,8 @@ pub struct State {
     pub picked: str = ""
     pub picked_name: str = ""
     pub lines: Vec<hemopod.logs.Line> = []
+    pub log_filter: str = ""
+    pub log_shown: Vec<hemopod.logs.Line> = []
     pub log_loaded: bool = false
     pub log_trouble: str = ""
 
@@ -428,6 +432,8 @@ priv fn open(mut s: State, id: str, name: str) {
     s.picked = id.clone()
     s.picked_name = name.clone()
     s.lines = []
+    s.log_filter = ""
+    s.log_shown = []
     s.log_loaded = false
     s.log_trouble = ""
 }
@@ -552,15 +558,21 @@ pub fn update(mut s: State, msg: Msg) {
             }
         }
         .CopyLog => {
-            if s.asking || s.lines.len() == 0 { return }
+            let source = if s.log_filter.is_empty() { s.lines } else { s.log_shown }
+            if s.asking || source.len() == 0 { return }
             let all: Vec<str> = []
-            for l in s.lines { all.push(l.text.clone()) }
+            for l in source { all.push(l.text.clone()) }
             s.jobs.push(.Copy { text: std.text.join(all, "\n"), said: "Copied ${all.len()} ${if all.len() == 1 { "line" } else { "lines" }}" })
         }
         .Filter(text) => {
             s.filter = text.clone()
             s.home_y = 0.0
             s.shown = hemopod.seek.narrow(s.groups, s.rows, s.filter)
+        }
+        .FilterLog(text) => {
+            s.log_filter = text.clone()
+            s.log_up = 0.0
+            s.log_shown = if s.log_filter.is_empty() { [] } else { hemopod.seek.narrow_logs(s.lines, s.log_filter) }
         }
     }
 }
@@ -666,6 +678,7 @@ pub fn apply(mut s: State, move news: News) -> bool {
             if id != s.picked || (s.log_loaded && s.log_up > 0.0) { return false }
             if s.log_loaded && s.log_trouble.is_empty() && s.lines == lines { return false }
             s.lines = move lines
+            s.log_shown = if s.log_filter.is_empty() { [] } else { hemopod.seek.narrow_logs(s.lines, s.log_filter) }
             s.log_loaded = true
             s.log_trouble = ""
             true

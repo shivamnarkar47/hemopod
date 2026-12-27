@@ -152,6 +152,6 @@ pub fn draw(s: hemopod.model.State, mut v: ui.View<hemopod.model.Msg>) {
         if s.asking || a > 0.0 { ask(s, a, w, h, k, mut v) }
         if s.clean.asking || ca > 0.0 { hemopod.cleanup_view.ask(s, ca, k, w, h, mut v) }
     }
-    if !s.open && !s.asking && !covered { v.key(.Char { ch: 102 }, ui.Mods { cmd: true }, .Find) }
-    if s.open && !s.asking { v.key(.Escape, ui.Mods {}, .Close) }
+    if !s.asking && !covered && !s.clean.open { v.key(.Char { ch: 102 }, ui.Mods { cmd: true }, .Find) }
+    if s.open && !s.asking && s.log_filter.is_empty() { v.key(.Escape, ui.Mods {}, .Close) }
 }

@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.docker.Container; hemopod.model.Group; std.text.lower
-// [OUTPUT]: provides words_of(text), fits(container, words), narrow(groups, rows, text), count(groups)
-// [POS]: the search on the home page: which containers fit what the user typed. Pure. model.blood keeps the result in State.shown.
+// [INPUT]: depends on hemopod.docker.Container; hemopod.logs.Line; hemopod.model.Group; std.text.lower
+// [OUTPUT]: provides words_of(text), fits(container, words), narrow(groups, rows, text), count(groups), narrow_logs(lines, text)
+// [POS]: the search on the home page and inside a container's log. Pure. model.blood keeps the results in State.shown and State.log_shown.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.seek
 
@@ -38,4 +38,16 @@ pub fn count(groups: Vec<hemopod.model.Group>) -> u64 {
     let n: u64 = 0
     for g in groups { n += g.live.len() + g.idle.len() }
     n
+}
+
+/// `lines` that hold every word of `text`, in any case.
+pub fn narrow_logs(lines: Vec<hemopod.logs.Line>, text: str) -> Vec<hemopod.logs.Line> {
+    let words = words_of(text)
+    let out: Vec<hemopod.logs.Line> = []
+    for l in lines {
+        let body = std.text.lower(l.text)
+        let hit = for w in words { if !body.contains(w) { break false } } else { true }
+        if hit { out.push(hemopod.logs.Line { text: l.text.clone(), err: l.err }) }
+    }
+    out
 }
