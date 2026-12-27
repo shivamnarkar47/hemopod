@@ -45,14 +45,34 @@ export const projects = () => [
 
 const of = (row) => hidden.get(row) ?? { code: 0, then: {}, health: null, timer: null };
 
-/** The part of GET /containers/ID/json that hemopod reads. */
+/** The part of GET /containers/ID/json that hemopod reads: state, health, config, mounts and restart policy. */
 export const inspect = (row) => {
   const h = of(row);
   const up = row.State === 'running';
   return {
     Id: row.Id, Name: row.Names[0],
-    State: { Status: row.State, Running: up, ExitCode: up ? 0 : h.code, ...(h.health ? { Health: { Status: h.health, FailingStreak: 0, Log: [] } } : {}) },
-    Config: { Labels: row.Labels },
+    State: {
+      Status: row.State, Running: up, ExitCode: up ? 0 : h.code,
+      ...(h.health ? {
+        Health: {
+          Status: h.health, FailingStreak: h.health === 'unhealthy' ? 1 : 0,
+          Log: h.health === 'unhealthy'
+            ? [{ Start: '2026-01-01T00:00:00Z', End: '2026-01-01T00:00:01Z', ExitCode: 1, Output: 'curl: (7) Failed to connect\n' }]
+            : [],
+        },
+      } : {}),
+    },
+    Config: {
+      Labels: row.Labels,
+      Env: ['PATH=/usr/local/sbin:/usr/local/bin', 'APP_MODE=demo', 'DB_PASSWORD=hunter2'],
+      Entrypoint: null,
+      Cmd: ['node', 'server.js'],
+    },
+    HostConfig: { RestartPolicy: { Name: up ? 'unless-stopped' : 'no', MaximumRetryCount: 0 } },
+    Mounts: [
+      { Type: 'bind', Source: '/tmp/fake-data', Destination: '/data', RW: true, Mode: 'rw' },
+      { Type: 'volume', Source: 'fake-volume', Destination: '/cache', RW: false, Mode: 'ro' },
+    ],
   };
 };
 

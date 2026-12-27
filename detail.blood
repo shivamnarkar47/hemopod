@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.model (State, can, gauge_of); hemopod.parts; hemopod.theme; hemopod.words; hemopod.logs.wrap
+// [INPUT]: depends on hemopod.model (State, can, can_shell, hidden_env, gauge_of, Tab); hemopod.parts; hemopod.theme; hemopod.words; hemopod.links.links; hemopod.logs.wrap
 // [OUTPUT]: provides draw(state, look, width, height, view), find_id(id)
-// [POS]: the page of one container: its project on the left, then its actions, its resource use and its log
+// [POS]: the page of one container: its project on the left, then its actions, its resource use, and its log or inspect panel
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.detail
 
@@ -92,6 +92,7 @@ priv fn head(s: hemopod.model.State, c: hemopod.docker.Container, i: u64, with_b
             } else {
                 hemopod.parts.button(mut v, "start", "Start", .Plain, s.open && hemopod.model.can(s, .Start, i), .Do { act: .Start, whom })
             }
+            hemopod.parts.button(mut v, "shell", "Open shell", .Plain, hemopod.model.can_shell(s), .Shell)
         }
     }
 }
@@ -161,7 +162,7 @@ priv fn cards(s: hemopod.model.State, c: hemopod.docker.Container, w: f32, k: he
 }
 
 // ----------------------------------------------------------------------------
-// Log
+// Log and inspect, one panel with two tabs
 // ----------------------------------------------------------------------------
 
 /// The rows in sight, below a spacer for those above.
@@ -178,10 +179,108 @@ priv fn lines(rows: Vec<hemopod.logs.Line>, y: f32, list_h: f32, k: hemopod.them
 
 /// The log search field for container `id`. main.blood sends the keyboard there.
 pub fn find_id(id: str) -> ui.Id {
-    ui.key("root").child("page_at").child("shell").child("inside").child("page").child(id).child("log").child("caption").child("q")
+    ui.key("root").child("page_at").child("shell").child("inside").child("page").child(id).child("panel").child("caption").child("q")
 }
 
-priv fn log(s: hemopod.model.State, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+/// One of the two tabs above the lower panel.
+priv fn tab(mut v: ui.View<hemopod.model.Msg>, key: str, label: str, on: bool, msg: hemopod.model.Msg) {
+    let look = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+        color: .Some(if on { hemopod.theme.text() } else { hemopod.theme.muted() })
+        bg: .Some(if on { hemopod.theme.raised() } else { ui.Color.clear() })
+        hover_bg: if on { .None } else { .Some(hemopod.theme.surface()) }
+        radius: hemopod.theme.CORNER, pad: ui.Insets.xy(12.0, 6.0), animate: true
+    })
+    v.button_box(key, label, .Hug, .Fixed(28.0), look, msg.clone())
+}
+
+/// Whether `info` has an environment variable whose value may be a secret.
+priv fn has_secrets(info: Option<hemopod.docker.Inspect>) -> bool {
+    let .Some(i) = info else { return false }
+    for e in i.env {
+        let at = e.find("=") ?? e.len()
+        if hemopod.model.hidden_env(e[0..at].clone()) { return true }
+    }
+    false
+}
+
+/// The text of one environment line: `KEY = value`, with secrets hidden by default.
+priv fn env_line(entry: str, reveal: bool) -> str {
+    let at = entry.find("=") ?? entry.len()
+    let key = entry[0..at].clone()
+    let value = if at < entry.len() { entry[at + 1..entry.len()].clone() } else { "" }
+    let shown = if reveal || !hemopod.model.hidden_env(key) { value } else { "••••••" }
+    "${key} = ${shown}"
+}
+
+/// The lines of the inspect panel, in fixed sections.
+priv fn inspect_lines(info: hemopod.docker.Inspect, reveal: bool) -> Vec<hemopod.logs.Line> {
+    let out: Vec<hemopod.logs.Line> = []
+    out.push(hemopod.logs.Line { text: "Environment", err: false })
+    let env = info.env.clone()
+    env.sort_by { a, b => a.cmp(b) }
+    if env.len() == 0 { out.push(hemopod.logs.Line { text: "  (none)", err: false }) }
+    else { for e in env { out.push(hemopod.logs.Line { text: "  ${env_line(e, reveal)}", err: false }) } }
+    out.push(hemopod.logs.Line { text: "Mounts", err: false })
+    if info.mounts.len() == 0 { out.push(hemopod.logs.Line { text: "  (none)", err: false }) }
+    else {
+        for m in info.mounts {
+            let access = if m.rw { "rw" } else { "ro" }
+            out.push(hemopod.logs.Line { text: "  ${m.kind} ${access}  ${m.source} → ${m.destination}", err: false })
+        }
+    }
+    out.push(hemopod.logs.Line { text: "Labels", err: false })
+    let keys: Vec<str> = []
+    for key in info.labels.keys_view() { keys.push(key.clone()) }
+    keys.sort()
+    if keys.len() == 0 { out.push(hemopod.logs.Line { text: "  (none)", err: false }) }
+    else {
+        for key in keys {
+            out.push(hemopod.logs.Line { text: "  ${key} = ${info.labels.lookup(key.clone()) ?? ""}", err: false })
+        }
+    }
+    out.push(hemopod.logs.Line { text: "Restart policy", err: false })
+    out.push(hemopod.logs.Line { text: "  ${if info.restart_policy.is_empty() { "(none)" } else { info.restart_policy.clone() }}", err: false })
+    out.push(hemopod.logs.Line { text: "Entrypoint", err: false })
+    out.push(hemopod.logs.Line { text: "  ${if info.entrypoint.len() == 0 { "(none)" } else { std.text.join(info.entrypoint, " ") }}", err: false })
+    out.push(hemopod.logs.Line { text: "Command", err: false })
+    out.push(hemopod.logs.Line { text: "  ${if info.cmd.len() == 0 { "(none)" } else { std.text.join(info.cmd, " ") }}", err: false })
+    out.push(hemopod.logs.Line { text: "Health", err: false })
+    if info.health_status.is_empty() { out.push(hemopod.logs.Line { text: "  (no health check)", err: false }) }
+    else {
+        out.push(hemopod.logs.Line { text: "  ${info.health_status.clone()}", err: false })
+        for text in info.health_log { out.push(hemopod.logs.Line { text: "  ${text}", err: false }) }
+    }
+    out
+}
+
+priv fn caption(s: hemopod.model.State, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    v.row("caption", ui.Box { h: .Fixed(48.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
+        tab(mut v, "log_tab", "Log", s.tab is .Log, .Tab(.Log))
+        tab(mut v, "inspect_tab", "Inspect", s.tab is .Inspect, .Tab(.Inspect))
+        match s.tab {
+            .Log => {
+                let filtering = !s.log_filter.is_empty()
+                let shown = if filtering { s.log_shown } else { s.lines }
+                let field = v.style(ui.Style { bg: .Some(hemopod.theme.bg()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, color: .Some(hemopod.theme.text()), font: ui.Font.sized(12.5, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 5.0) })
+                v.field("q", "Search logs", s.log_filter, ui.FieldSpec { w: .Fixed(240.0), h: .Fixed(28.0), style: field }) { move text => .FilterLog(text) }
+                if filtering && s.log_loaded { v.text("count", "${s.log_shown.len()} of ${s.lines.len()} lines", k.muted) }
+                v.space()
+                if s.log_up > 0.0 { hemopod.parts.button(mut v, "latest", "Jump to latest", .Plain, true, .Scroll { pane: .Log, to: 0.0 }) }
+                if shown.len() > 0 { hemopod.parts.small_button(mut v, "copy", if filtering { "Copy matches" } else { "Copy all" }, true, .CopyLog) }
+            }
+            .Inspect => {
+                v.space()
+                if !s.inspect_trouble.is_empty() { v.text("trouble", s.inspect_trouble, k.warn) }
+                if has_secrets(s.inspect) {
+                    hemopod.parts.small_button(mut v, "reveal", if s.reveal_secrets { "Hide secrets" } else { "Reveal secrets" }, true, .Reveal)
+                }
+            }
+        }
+    }
+}
+
+priv fn log_body(s: hemopod.model.State, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
     let char_w = v.measure_text("0000000000", ui.Font.sized(hemopod.theme.LOG_PT, ui.FACE_MONO)) / 10.0
     let cols = if char_w > 0.0 { std.num.max(((w - 36.0) / char_w).to_u64(), 20) } else { 100 }
     let filtering = !s.log_filter.is_empty()
@@ -193,30 +292,47 @@ priv fn log(s: hemopod.model.State, w: f32, h: f32, k: hemopod.theme.Look, mut v
     let up = std.num.min(s.log_up, most)
     // The name changes when the first lines come, so that a new log appears at its end and does not run there.
     let y = v.spring(if s.log_loaded { "log" } else { "wait" }, most - up, hemopod.theme.SCROLL)
-    let pad = ui.Insets { left: 16.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true }
-    v.col("log", ui.Box { h: .Fixed(h), style: k.card, pad }) { mut v =>
-        v.row("caption", ui.Box { h: .Fixed(48.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
-            v.text("name", "Log", k.muted)
-            let field = v.style(ui.Style { bg: .Some(hemopod.theme.bg()), border_w: 1.0, border: .Some(hemopod.theme.line()), radius: hemopod.theme.CORNER, color: .Some(hemopod.theme.text()), font: ui.Font.sized(12.5, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 5.0) })
-            v.field("q", "Search logs", s.log_filter, ui.FieldSpec { w: .Fixed(240.0), h: .Fixed(28.0), style: field }) { move text => .FilterLog(text) }
-            if filtering && s.log_loaded { v.text("count", "${s.log_shown.len()} of ${s.lines.len()} lines", k.muted) }
-            v.space()
-            if s.log_up > 0.0 { hemopod.parts.button(mut v, "latest", "Jump to latest", .Plain, true, .Scroll { pane: .Log, to: 0.0 }) }
-            if shown.len() > 0 { hemopod.parts.small_button(mut v, "copy", if filtering { "Copy matches" } else { "Copy all" }, true, .CopyLog) }
+    if !s.log_trouble.is_empty() { v.text("trouble", s.log_trouble, k.warn) }
+    else if !s.log_loaded { v.text("wait", "Reading the log", k.muted) }
+    else if s.lines.len() == 0 { v.text("none", "This container has written nothing yet.", k.muted) }
+    else if rows.len() == 0 {
+        v.col("nothing", ui.Box { h: .Fixed(list_h), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            v.text("title", "No log line matches “${s.log_filter}”", k.head)
+            v.text("hint", "Esc clears the search.", k.muted)
         }
-        if s.open && !s.asking && filtering { v.key(.Escape, ui.Mods {}, .FilterLog("")) }
-        if !s.log_trouble.is_empty() { v.text("trouble", s.log_trouble, k.warn) }
-        else if !s.log_loaded { v.text("wait", "Reading the log", k.muted) }
-        else if s.lines.len() == 0 { v.text("none", "This container has written nothing yet.", k.muted) }
-        else if rows.len() == 0 {
-            v.col("nothing", ui.Box { h: .Fixed(list_h), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-                v.text("title", "No log line matches “${s.log_filter}”", k.head)
-                v.text("hint", "Esc clears the search.", k.muted)
-            }
-        } else {
-            hemopod.parts.scroller(mut v, "lines", .Log, true, w - 36.0, list_h, total, up, y) { mut v =>
-                lines(rows, y, list_h, k, mut v)
-            }
+    } else {
+        hemopod.parts.scroller(mut v, "lines", .Log, true, w - 36.0, list_h, total, up, y) { mut v =>
+            lines(rows, y, list_h, k, mut v)
+        }
+    }
+}
+
+priv fn inspect_body(s: hemopod.model.State, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let list_h = std.num.max(h - 48.0, 1.0)
+    let .Some(info) = s.inspect else {
+        v.text("wait", "Reading the container details", k.muted)
+        return
+    }
+    let char_w = v.measure_text("0000000000", ui.Font.sized(hemopod.theme.LOG_PT, ui.FACE_MONO)) / 10.0
+    let cols = if char_w > 0.0 { std.num.max(((w - 36.0) / char_w).to_u64(), 20) } else { 100 }
+    let wrapped = hemopod.logs.wrap(inspect_lines(info, s.reveal_secrets), cols)
+    let total = wrapped.len().to_f32() * LOG_ROW + 12.0
+    let most = std.num.max(total - list_h, 0.0)
+    let up = std.num.min(s.inspect_up, most)
+    let y = v.spring("inspect", most - up, hemopod.theme.SCROLL)
+    hemopod.parts.scroller(mut v, "inspect_lines", .Inspect, false, w - 36.0, list_h, total, up, y) { mut v =>
+        lines(wrapped, y, list_h, k, mut v)
+    }
+}
+
+priv fn panel(s: hemopod.model.State, w: f32, h: f32, k: hemopod.theme.Look, mut v: ui.View<hemopod.model.Msg>) {
+    let pad = ui.Insets { left: 16.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true }
+    v.col("panel", ui.Box { h: .Fixed(h), style: k.card, pad }) { mut v =>
+        caption(s, k, mut v)
+        if s.open && !s.asking && s.tab is .Log && !s.log_filter.is_empty() { v.key(.Escape, ui.Mods {}, .FilterLog("")) }
+        match s.tab {
+            .Log => log_body(s, w, h, k, mut v)
+            .Inspect => inspect_body(s, w, h, k, mut v)
         }
     }
 }
@@ -239,7 +355,7 @@ pub fn draw(s: hemopod.model.State, k: hemopod.theme.Look, w: f32, h: f32, mut v
         v.col(c.id, ui.Box { w: .Fixed(main_w), h: .Fill, gap: GAP, style: turn }) { mut v =>
             head(s, c, i, !wide, k, mut v)
             cards(s, c, main_w, k, mut v)
-            log(s, main_w, std.num.max(h - HEAD_H - CARDS_H - 2.0 * GAP - hemopod.board.PAD, 80.0), k, mut v)
+            panel(s, main_w, std.num.max(h - HEAD_H - CARDS_H - 2.0 * GAP - hemopod.board.PAD, 80.0), k, mut v)
         }
     }
 }

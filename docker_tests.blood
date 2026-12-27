@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.docker
-// [OUTPUT]: provides tests of reply parsing, ordering and failure mapping without an engine
+// [OUTPUT]: provides tests of reply parsing, ordering, inspect decoding and failure mapping without an engine
 // [POS]: test sibling of docker.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.docker_tests
@@ -145,4 +145,62 @@ test "the state of a container is read with its health and exit code" {
     assert looked(r#"{"Status":"paused","Health":{"Status":"unhealthy"}}"#)? == .Unhealthy
     assert looked(r#"{"Status":"restarting","ExitCode":1}"#)? == .Restarting
     provide { hemopod.docker.Engine.Canned("HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container: a\"}") } { assert hemopod.docker.look("a")? == .Gone }
+}
+
+test "inspect reads env, mounts, labels, restart policy, entrypoint, cmd and health output" {
+    let body = r#"{
+        "Id": "a",
+        "Config": {
+            "Env": ["A=1", "DB_PASSWORD=s3cret", "EMPTY="],
+            "Labels": {"com.docker.compose.project": "shop", "x": "y"},
+            "Entrypoint": ["/bin/sh", "-c"],
+            "Cmd": ["node", "app.js"]
+        },
+        "HostConfig": {"RestartPolicy": {"Name": "on-failure", "MaximumRetryCount": 3}},
+        "Mounts": [
+            {"Type": "bind", "Source": "/host", "Destination": "/box", "RW": true},
+            {"Type": "volume", "Source": "data", "Destination": "/data", "RW": false}
+        ],
+        "State": {
+            "Status": "running",
+            "Health": {"Status": "unhealthy", "Log": [
+                {"Output": "curl: refused\n", "ExitCode": 1},
+                {"Output": "  \n", "ExitCode": 1},
+                {"Output": "still down", "ExitCode": 1}
+            ]}
+        }
+    }"#
+    provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+        let i = hemopod.docker.inspect("a")?
+        assert i.env.len() == 3 && i.env[0] == "A=1" && i.env[2] == "EMPTY="
+        assert i.mounts.len() == 2
+        assert i.mounts[0].kind == "bind" && i.mounts[0].source == "/host" && i.mounts[0].destination == "/box" && i.mounts[0].rw
+        assert i.mounts[1].kind == "volume" && !i.mounts[1].rw
+        assert i.labels.lookup("com.docker.compose.project") == .Some("shop") && i.labels.lookup("x") == .Some("y")
+        assert i.restart_policy == "on-failure (3)"
+        assert i.entrypoint.len() == 2 && i.cmd.len() == 2 && i.cmd[1] == "app.js"
+        assert i.health_status == "unhealthy" && i.health_log.len() == 2
+        assert i.health_log[0] == "curl: refused" && i.health_log[1] == "still down"
+    }
+}
+
+test "nulls and missing fields in inspect read as empty" {
+    for body in [
+        "{}",
+        r#"{"Config":null,"HostConfig":{"RestartPolicy":null},"Mounts":null,"State":null}"#,
+        r#"{"Config":{"Env":null,"Labels":null,"Entrypoint":null,"Cmd":null},"HostConfig":{},"Mounts":[{}],"State":{"Health":{"Log":null}}}"#
+    ] {
+        provide { hemopod.docker.Engine.Canned("${OK}${body}") } {
+            let i = hemopod.docker.inspect("a")?
+            assert i.env.len() == 0 && i.labels.len() == 0 && i.entrypoint.len() == 0 && i.cmd.len() == 0
+            assert i.mounts.len() <= 1 && i.restart_policy == "" && i.health_status == "" && i.health_log.len() == 0
+        }
+    }
+}
+
+test "inspect of a container that is gone keeps the engine's refusal" {
+    provide { hemopod.docker.Engine.Canned("HTTP/1.0 404 Not Found\r\n\r\n{\"message\":\"No such container: a\"}") } {
+        let got = try { hemopod.docker.inspect("a")?; "ok" } catch { e => e.words() }
+        assert got == "No such container: a"
+    }
 }

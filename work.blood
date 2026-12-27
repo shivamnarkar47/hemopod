@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
-// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop
+// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, tail, meter, inspect); hemopod.desktop (launch, complaint, shell); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
+// [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop, shell_loop
 // [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.work
@@ -25,10 +25,11 @@ pub struct Deed {
 }
 
 /// Gives one job to the task that does it. Never waits.
-pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, trips: std.sync.Channel<str>, move job: hemopod.model.Job) {
+pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds: std.sync.Channel<Deed>, targets: std.sync.Channel<Vec<str>>, turns: std.sync.Channel<hemopod.desktop.Turn>, calls: std.sync.Channel<hemopod.round.Call>, chores: std.sync.Channel<hemopod.disk.Chore>, trips: std.sync.Channel<str>, shells: std.sync.Channel<str>, move job: hemopod.model.Job) {
     match move job {
         .Poll => { let _ = poke.try_send(1) }
         .Watch(id) => { let _ = watch.try_send(move id) }
+        .Shell(id) => { let _ = shells.try_send(move id) }
         .Act { id, name, act } => {
             // A project on its way up has to know that one of its containers goes down.
             if act != .Start { let _ = calls.try_send(.Halt { id: id.clone(), back: act == .Restart }) }
@@ -71,17 +72,30 @@ priv fn next_order(watch: std.sync.Channel<str>, mut id: str) -> Order {
     .Read
 }
 
-/// Reads the log of the newest watched container every `LOG_NS`.
+/// Reads the inspect and log of the newest watched container every `LOG_NS`.
 pub fn log_loop(news: std.sync.Channel<hemopod.model.News>, watch: std.sync.Channel<str>) needs { hemopod.docker.Engine } {
     let id = std.text.show(0u64)
     id.clear()
     loop {
         if next_order(watch, mut id) is .Quit { return }
         if id.is_empty() { continue }
+        let details: hemopod.model.News = try { .Inspected { id: id.clone(), info: hemopod.docker.inspect(id)? } } catch {
+            e => .InspectFailed { id: id.clone(), why: e.words() }
+        }
+        if news.send(move details).is_err() { return }
         let found: hemopod.model.News = try { .Logged { id: id.clone(), lines: hemopod.docker.tail(id)? } } catch {
             e => .LogFailed { id: id.clone(), why: e.words() }
         }
         if news.send(move found).is_err() { return }
+    }
+}
+
+/// Opens shells one after the other, without holding up the window or the engine readers.
+pub fn shell_loop(news: std.sync.Channel<hemopod.model.News>, shells: std.sync.Channel<str>) needs { std.sys.Process } {
+    loop {
+        let id = try { shells.recv()? } catch { std.sync.ChannelClosed {} => return }
+        let why = hemopod.desktop.shell(id)
+        if !why.is_empty() && news.send(.ShellFailed(why)).is_err() { return }
     }
 }
 

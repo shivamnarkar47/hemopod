@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model
-// [OUTPUT]: provides tests of selection, questions, actions on one container and on a project, groups, measurements, log following failure states and the splash clock
+// [OUTPUT]: provides tests of selection, questions, actions on one container and on a project, groups, measurements, log and inspect state, open shell guards, failure states and the splash clock
 // [POS]: test sibling of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model_tests
@@ -434,4 +434,82 @@ test "a tile says what its container waits for, and the notice why it never star
     assert hemopod.model.question(s).what.contains("What still waits to start stays stopped.")
     assert hemopod.model.apply(mut s, .Ordered([.Free("b"), .Told("shop: b was not started, because a is unhealthy")]))
     assert hemopod.model.can(s, .Start, 1) && s.noticed && s.notices.len() == 1
+}
+
+priv fn detail() -> hemopod.docker.Inspect {
+    hemopod.docker.Inspect {
+        env: ["A=1", "DB_PASSWORD=s3cret"]
+        mounts: [hemopod.docker.Mount { source: "/host", destination: "/data", kind: "bind", rw: true }]
+        labels: Map.new<str, str>()
+        restart_policy: "unless-stopped"
+        health_status: "healthy"
+        health_log: ["ok"]
+        entrypoint: []
+        cmd: ["node", "app.js"]
+    }
+}
+
+test "the lower panel switches between log and inspect, and inspect news reaches it" {
+    let s = opened()
+    assert s.tab is .Log && s.inspect is .None
+    hemopod.model.update(mut s, .Tab(.Inspect))
+    assert s.tab is .Inspect
+    let info = detail()
+    assert hemopod.model.apply(mut s, .Inspected { id: "a1", info: info.clone() })
+    assert s.inspect == .Some(info.clone()) && s.inspect_trouble == ""
+    // Identical news and news about another container do not redraw.
+    assert !hemopod.model.apply(mut s, .Inspected { id: "a1", info: info.clone() })
+    assert !hemopod.model.apply(mut s, .Inspected { id: "b2", info: info.clone() })
+    assert hemopod.model.apply(mut s, .InspectFailed { id: "a1", why: "slow" })
+    assert s.inspect_trouble == "slow"
+    let _ = hemopod.model.apply(mut s, .Inspected { id: "a1", info: info.clone() })
+    assert s.inspect_trouble == ""
+    hemopod.model.update(mut s, .Tab(.Log))
+    assert s.tab is .Log
+}
+
+test "opening another container clears the inspect and its secret toggle" {
+    let s = opened()
+    let _ = hemopod.model.apply(mut s, .Inspected { id: "a1", info: detail() })
+    hemopod.model.update(mut s, .Reveal)
+    hemopod.model.update(mut s, .Tab(.Inspect))
+    assert s.reveal_secrets && s.tab is .Inspect
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    assert s.inspect is .None && s.inspect_trouble == "" && !s.reveal_secrets
+    // Coming back to the same container keeps its inspect on screen until the next read.
+    hemopod.model.update(mut s, .Close)
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    assert s.inspect is .None
+}
+
+test "an interactive shell opens only for a running container that is not busy" {
+    let s = opened()
+    assert hemopod.model.can_shell(s)
+    hemopod.model.update(mut s, .Shell)
+    assert s.jobs.len() == 1 && s.jobs[0] is .Shell("a1")
+    // A stopped container has no shell.
+    let t = opened()
+    let _ = hemopod.model.apply(mut t, .Listed([box("a1", "web", "exited"), box("b2", "db", "exited")]))
+    assert !hemopod.model.can_shell(t)
+    t.jobs.clear()
+    hemopod.model.update(mut t, .Shell)
+    assert t.jobs.len() == 0
+    // Neither does one that is stopping, or while a question is up.
+    let u = opened()
+    hemopod.model.update(mut u, one(.Stop, "a1"))
+    assert !hemopod.model.can_shell(u)
+    hemopod.model.update(mut u, .Confirm)
+    assert !hemopod.model.can_shell(u)
+    // A failure to launch reaches the user as a notice.
+    assert hemopod.model.apply(mut u, .ShellFailed { why: "no terminal" })
+    assert u.notices[0] == "Could not open a shell: no terminal"
+}
+
+test "secret-looking environment keys are found without regard to case" {
+    assert hemopod.model.hidden_env("AWS_SECRET_ACCESS_KEY")
+    assert hemopod.model.hidden_env("api_token")
+    assert hemopod.model.hidden_env("DB_PASSWORD")
+    assert hemopod.model.hidden_env("client_credential")
+    assert hemopod.model.hidden_env("MONGO_INITDB_ROOT_KEYFILE")
+    assert !hemopod.model.hidden_env("PATH") && !hemopod.model.hidden_env("APP_MODE")
 }
