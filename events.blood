@@ -192,7 +192,7 @@ pub fn watch_loop(signs: std.sync.Channel<Sign>, quiet: std.sync.Atomic<bool>) n
                 .Some(.Gone)
             }
             // The next read asks for the same time again.
-            _ => .None
+            hemopod.docker.Error.Io(_) | hemopod.docker.Error.Slow(_) | hemopod.docker.Error.Large(_) | hemopod.docker.Error.Status { .. } | hemopod.docker.Error.Reply(_) => .None
         }
         if move found is .Some(sign) { if signs.send(move sign).is_err() { return } }
         let pause = if quiet.load(.Relaxed) { QUIET_LOOK_MS } else { LOOK_MS }
