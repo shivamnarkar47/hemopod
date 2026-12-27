@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.desktop
-// [OUTPUT]: provides tests of where the docker client is looked for on macOS, and of what its failures read like
+// [OUTPUT]: provides tests of where the docker client is looked for on macOS, safe container ids, and what failures read like
 // [POS]: test sibling of desktop.blood. Harmless system programs stand in for the docker client.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.desktop_tests
@@ -25,5 +25,14 @@ test "running the client tells success, failure and a missing program apart" {
         assert hemopod.desktop.run_client("/usr/bin/false", .Off).contains("gave no reason")
         assert hemopod.desktop.run_client("/bin/ls", .On).starts_with("ls: ")
         assert hemopod.desktop.run_client("/nowhere/docker", .On).starts_with("cannot run /nowhere/docker")
+    }
+}
+
+test "only hex container ids reach a terminal command" {
+    assert hemopod.desktop.safe_id("a1b2c3")
+    assert hemopod.desktop.safe_id("0123456789abcdefABCDEF")
+    for bad in ["", "a; calc", "shop-web", "\" quit", "../a", "a b"] { assert !hemopod.desktop.safe_id(bad) }
+    provide { std.sys.Process = std.sys.SystemProcess } {
+        assert hemopod.desktop.shell("a; calc").contains("not a container id")
     }
 }

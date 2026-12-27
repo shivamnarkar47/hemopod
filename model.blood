@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.docker (Container, Act, is_stopped, LogSpec); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs (Line, file_stem); hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
-// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, LOG_TAIL, LOG_TAILS, more_tail, State, Ask, Errand, Target, Whom, Work, StatusFilter, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_remove(state, row), can_any(state, act, rows), can_remove_any(state, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
-// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter, project restart, and log search and controls; no I/O: work for the background goes to State.jobs. Nothing is removed without a fixed set of targets and a yes.
+// [INPUT]: depends on hemopod.docker (Container, Act, is_stopped, LogSpec, Inspect); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs (Line, file_stem); hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, LOG_TAIL, LOG_TAILS, more_tail, State, Ask, Errand, Target, Whom, Work, StatusFilter, Question, Msg, News, Job, Pane, Tab, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_remove(state, row), can_any(state, act, rows), can_remove_any(state, rows), working(state, rows), question(state), can_turn(state, turn), can_shell(state), hidden_env(key), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
+// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter, project restart, log search and controls, inspect tab, secret masking and open shell guard; no I/O: work for the background goes to State.jobs. Nothing is removed without a fixed set of targets and a yes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
 
@@ -26,7 +26,11 @@ priv const TICK_MOST_S: f32 = 0.05
 
 /// The parts of the window that scroll.
 @derive(Copy, Eq)
-pub enum Pane { Home, Rail, Log, Clean, CleanAsk }
+pub enum Pane { Home, Rail, Log, Inspect, Clean, CleanAsk }
+
+/// The lower panel of the container page.
+@derive(Copy, Eq)
+pub enum Tab { Log, Inspect }
 
 @derive(Copy, Eq)
 pub enum Graph { PcCpu, PcMemory, BoxCpu, BoxMemory }
@@ -103,6 +107,12 @@ pub enum Msg {
     FilterLog(str)
     /// Sends the keyboard to the active search field. main.blood does it.
     Find
+    /// Shows the log or the inspect panel of the open container.
+    Tab(Tab)
+    /// Shows or hides secret-looking values in the inspect panel.
+    Reveal
+    /// Opens an interactive shell in the running open container.
+    Shell
 }
 
 /// Resource use of one container. `cores` is `.None` until two readings exist.
@@ -118,6 +128,11 @@ pub enum News {
     ListFailed { why: str, offline: bool }
     Logged { id: str, lines: Vec<hemopod.logs.Line> }
     LogFailed { id: str, why: str }
+    /// The details of the open container, from GET /containers/{id}/json.
+    Inspected { id: str, info: hemopod.docker.Inspect }
+    InspectFailed { id: str, why: str }
+    /// The terminal did not open: `why`.
+    ShellFailed { why: str }
     /// `why` is "" when the action worked.
     Acted { id: str, name: str, act: hemopod.docker.Act, why: str }
     /// One stopped container was removed. `why` is "" when it worked.
@@ -141,8 +156,10 @@ pub enum News {
 /// What a background task has to do.
 pub enum Job {
     Poll
-    /// Reads the log named in the spec until the next Watch. An empty id reads none.
+    /// Reads the log and inspect named in the spec until the next Watch. An empty id reads none.
     Watch(hemopod.docker.LogSpec)
+    /// Opens an interactive shell in this container.
+    Shell(str)
     Act { id: str, name: str, act: hemopod.docker.Act }
     /// Removes one stopped container without force, keeping its volumes.
     Remove { id: str, name: str }
@@ -262,6 +279,12 @@ pub struct State {
     pub log_shown: Vec<hemopod.logs.Line> = []
     pub log_loaded: bool = false
     pub log_trouble: str = ""
+    /// Which of the lower panels shows.
+    pub tab: Tab = .Log
+    pub inspect: Option<hemopod.docker.Inspect> = .None
+    pub inspect_trouble: str = ""
+    /// Secret-looking environment values are masked until the user asks to see them.
+    pub reveal_secrets: bool = false
 
     /// True while the question about `ask` is up.
     pub asking: bool = false
@@ -286,6 +309,7 @@ pub struct State {
     pub rail_y: f32 = 0.0
     /// Points between the log's end and the pane's lower edge. 0 follows new lines.
     pub log_up: f32 = 0.0
+    pub inspect_up: f32 = 0.0
     pub look: Option<Peek> = .None
     pub clean: hemopod.cleanup.Page = hemopod.cleanup.Page {}
 
@@ -320,6 +344,13 @@ pub fn splashing(s: State) -> bool { s.splash < SPLASH_S }
 pub fn more_tail(tail: u64) -> u64 {
     for n in LOG_TAILS { if n > tail { return n } }
     tail
+}
+
+/// True when `key` names an environment variable that may hold a secret.
+pub fn hidden_env(key: str) -> bool {
+    let upper = std.text.ascii_upper_str(key)
+    upper.contains("SECRET") || upper.contains("TOKEN") || upper.contains("PASSWORD")
+        || upper.contains("KEY") || upper.contains("CREDENTIAL")
 }
 
 pub fn busy_with(s: State, id: str) -> Option<Work> {
@@ -380,6 +411,13 @@ pub fn working(s: State, rows: Vec<u64>) -> Option<(Work, u64)> {
         if first == .Some(work) { n += 1 }
     }
     if first is .Some(work) { .Some((work, n)) } else { .None }
+}
+
+/// True when the open container can take an interactive shell now.
+pub fn can_shell(s: State) -> bool {
+    if !s.open || s.asking || s.clean.open { return false }
+    let .Some(i) = picked_row(s) else { return false }
+    s.rows[i].state == "running" && busy_with(s, s.rows[i].id).is_none()
 }
 
 /// The word for a container while an action runs for it, or "".
@@ -550,11 +588,12 @@ priv fn open(mut s: State, id: str, name: str) {
     s.asking = false
     s.look = .None
     s.log_up = 0.0
+    s.inspect_up = 0.0
     // A new container starts at the first tail step; coming back keeps the one already chosen.
     let tail = if id == s.picked { s.log_spec.tail } else { LOG_TAIL }
     s.log_spec = hemopod.docker.LogSpec { id: id.clone(), tail, timestamps: s.log_spec.timestamps }
     s.jobs.push(.Watch(s.log_spec.clone()))
-    // Coming back to the same container keeps its log on screen until the next read.
+    // Coming back to the same container keeps its log and inspect until the next read.
     if id == s.picked { return }
     s.picked = id.clone()
     s.picked_name = name.clone()
@@ -564,6 +603,9 @@ priv fn open(mut s: State, id: str, name: str) {
     s.log_shown = []
     s.log_loaded = false
     s.log_trouble = ""
+    s.inspect = .None
+    s.inspect_trouble = ""
+    s.reveal_secrets = false
 }
 
 priv fn close(mut s: State) {
@@ -624,6 +666,7 @@ pub fn update(mut s: State, msg: Msg) {
                 .Home => s.home_y = to
                 .Rail => s.rail_y = to
                 .Log => s.log_up = to
+                .Inspect => s.inspect_up = to
                 .Clean => s.clean.y = to
                 .CleanAsk => s.clean.ask_y = to
             }
@@ -757,6 +800,12 @@ pub fn update(mut s: State, msg: Msg) {
             s.log_up = 0.0
             reshow(mut s)
         }
+        .Tab(tab) => s.tab = tab
+        .Reveal => s.reveal_secrets = !s.reveal_secrets
+        .Shell => {
+            if !can_shell(s) { return }
+            s.jobs.push(.Shell(s.picked.clone()))
+        }
     }
 }
 
@@ -869,6 +918,22 @@ pub fn apply(mut s: State, move news: News) -> bool {
         .LogFailed { id, why } => {
             if id != s.picked || s.log_trouble == why { return false }
             s.log_trouble = move why
+            true
+        }
+        .Inspected { id, info } => {
+            if id != s.picked { return false }
+            if s.inspect == .Some(info.clone()) && s.inspect_trouble.is_empty() { return false }
+            s.inspect = .Some(move info)
+            s.inspect_trouble = ""
+            true
+        }
+        .InspectFailed { id, why } => {
+            if id != s.picked || s.inspect_trouble == why { return false }
+            s.inspect_trouble = move why
+            true
+        }
+        .ShellFailed { why } => {
+            tell(mut s, "Could not open a shell: ${why}")
             true
         }
         .Acted { id, name, act, why } => {

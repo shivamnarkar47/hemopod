@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.round (round_loop, crew_loop); hemopod.docker (places, Engine.Live); hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; hemopod.resident (turn, hide, serve); hemopod.tray; hemopod.events.watch_loop; hemopod.settings.folder_on; ui.app.Runner; std.tasks.PoolTasks
+// [INPUT]: depends on hemopod.model (State, update, apply, tick); hemopod.view.draw; hemopod.work (hand_out and the loops); hemopod.round (round_loop, crew_loop); hemopod.docker (places, Engine.Live); hemopod.npipe.Kernel; hemopod.host.Kernel; hemopod.desktop.Shell; hemopod.badge; hemopod.theme.GROUND; hemopod.splash.FACE; hemopod.resident (turn, hide, serve); hemopod.tray; hemopod.events.watch_loop; hemopod.settings.folder_on; ui.app.Runner; std.tasks.PoolTasks; std.sys.Process
 // [OUTPUT]: provides main: the window and the icon that outlives it, or with `--start-engine` only a silent engine start for the login
 // [POS]: entry of hemopod. It connects the window thread to the background tasks and holds no rules of its own.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -38,6 +38,7 @@ fn window(
     chores: std.sync.Channel<hemopod.disk.Chore>,
     trips: std.sync.Channel<str>,
     saves: std.sync.Channel<hemopod.work.Save>,
+    shells: std.sync.Channel<str>,
 ) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, hemopod.badge.Desk, hemopod.tray.Bar } {
     let r = ui.app.Runner.open<ui.app.Main, hemopod.model.Msg>()
     defer r.close()
@@ -78,7 +79,7 @@ fn window(
                 let _ = hemopod.model.apply(mut s, .Copied { said: said.clone(), ok })
                 r.invalidate(ui.app.MAIN)
             }
-            hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, move job)
+            hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, move job)
         }
     }
     0
@@ -99,10 +100,11 @@ fn rest(
     chores: std.sync.Channel<hemopod.disk.Chore>,
     trips: std.sync.Channel<str>,
     saves: std.sync.Channel<hemopod.work.Save>,
+    shells: std.sync.Channel<str>,
 ) needs { std.sys.Clock, std.sys.Fs, hemopod.tray.Bar } {
     hemopod.resident.hide(mut beside, mut s)
     while !beside.wanted && !beside.quit {
-        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, move job) }
+        for job in move std.mem.take(mut s.jobs) { hemopod.work.hand_out(poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells, move job) }
         hemopod.tray.wait(REST_MS)
         while move news.try_recv() is .Ok(found) { let _ = hemopod.model.apply(mut s, move found) }
         hemopod.resident.turn(mut beside, mut s, signs)
@@ -148,6 +150,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         let chores = std.sync.Channel.unbounded<hemopod.disk.Chore>()
         let trips = std.sync.Channel.unbounded<str>()
         let saves = std.sync.Channel.unbounded<hemopod.work.Save>()
+        let shells = std.sync.Channel.unbounded<str>()
         let code = scope {
             let polls = fork { hemopod.work.poll_loop(news, poke, quiet) }
             let logs = fork { hemopod.work.log_loop(news, watch) }
@@ -166,17 +169,18 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let cleaner = fork { hemopod.work.clean_loop(news, chores) }
             let tripper = fork { hemopod.work.trip_loop(news, trips) }
             let saver = fork { hemopod.work.save_loop(news, saves, downloads, home) }
+            let sheller = fork { hemopod.work.shell_loop(news, shells) }
             let ends = fork { hemopod.events.watch_loop(signs, quiet) }
             // Someone who turned animations off in Windows goes straight to the page.
             let s = hemopod.model.State { local, splash: if hemopod.badge.calm() { hemopod.model.SPLASH_S } else { 0.0 } }
             let beside = hemopod.resident.open(folder)
-            let code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves)
+            let code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells)
             while code == 0 && hemopod.resident.may_stay(beside) {
                 quiet.store(true, .Relaxed)
-                rest(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves)
+                rest(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells)
                 quiet.store(false, .Relaxed)
                 if beside.quit { break }
-                code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves)
+                code = window(mut s, mut beside, signs, news, poke, watch, deeds, targets, turns, calls, chores, trips, saves, shells)
             }
             hemopod.tray.close()
             // Closed channels end the loops, and cancelling ends a request they still wait for.
@@ -190,6 +194,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             chores.close()
             trips.close()
             saves.close()
+            shells.close()
             news.close()
             signs.close()
             std.tasks.scope_token().cancel()
@@ -208,6 +213,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             std.tasks.Task.join_ok(move cleaner)
             std.tasks.Task.join_ok(move tripper)
             std.tasks.Task.join_ok(move saver)
+            std.tasks.Task.join_ok(move sheller)
             std.tasks.Task.join_ok(move ends)
             code
         }
@@ -223,6 +229,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
         std.sync.Channel.release(move chores)
         std.sync.Channel.release(move trips)
         std.sync.Channel.release(move saves)
+        std.sync.Channel.release(move shells)
         code
     }
 }

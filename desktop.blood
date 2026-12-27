@@ -1,6 +1,6 @@
-// [INPUT]: depends on shell32 (ShellExecuteW); kernel32 (GetFileAttributesW); on macOS std.sys.Process and std.sys.Fs; hemopod.docker (Engine, reply_of); std.json; std.sys.utf8_to_utf16_nul
-// [OUTPUT]: provides launch(root, turn) -> why it failed or "", clients(home), run_client(), refusal(), complaint(), QUESTIONS, START_NOTE, Turn, extern service Shell
-// [POS]: starts and stops the engine of Docker Desktop; on Windows without its window, on macOS with the documented `docker desktop` command. work.blood calls it and watches the engine for the result.
+// [INPUT]: depends on shell32 (ShellExecuteW); kernel32 (GetFileAttributesW); std.sys.Process and std.sys.Fs; hemopod.docker (Engine, reply_of); std.json; std.sys.utf8_to_utf16_nul
+// [OUTPUT]: provides launch(root, turn) -> why it failed or "", clients(home), run_client(), refusal(), complaint(), safe_id(id), shell(id) -> why it failed or "", QUESTIONS, START_NOTE, Turn, extern service Shell
+// [POS]: starts and stops the engine of Docker Desktop, opens web addresses and interactive shells, and answers its startup questions. work.blood calls it from background tasks.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.desktop
 
@@ -129,6 +129,61 @@ pub fn browse(url: str) -> str needs { Shell, std.sys.Process } {
     cmd.timeout_ns = CLIENT_LIMIT_NS
     let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { kind, .. } => { return "cannot run open: ${kind}" } }
     if out.status is .Code { code: 0 } { "" } else { "macOS refused ${url}" }
+}
+
+// ----------------------------------------------------------------------------
+// An interactive shell in a container
+// ----------------------------------------------------------------------------
+
+/// True when `id` is nothing but hex, so it is safe to put in a terminal command.
+pub fn safe_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for c in id.chars() {
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)) { return false }
+    }
+    true
+}
+
+/// Runs a command that hands its own window back at once, so the caller never waits for the shell to end.
+priv fn quick(mut cmd: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    std.sys.Process.run_status(cmd)?
+}
+
+/// Opens `docker exec -it ID sh` in a terminal window, and returns why it failed or "".
+/// `id` must be a hex container id: it goes into a terminal command line.
+pub fn shell(id: str) -> str needs { std.sys.Process } {
+    if !safe_id(id) { return "${id} is not a container id" }
+    if std.os.target() is .Windows {
+        // Windows Terminal is the first choice. `--` ends its own options before the docker command.
+        let wt = std.sys.command("wt.exe")
+        std.sys.arg(mut wt, "--")
+        std.sys.arg(mut wt, "docker")
+        std.sys.arg(mut wt, "exec")
+        std.sys.arg(mut wt, "-it")
+        std.sys.arg(mut wt, id)
+        std.sys.arg(mut wt, "sh")
+        let got: Result<std.sys.Output, std.sys.IoError> = try quick(mut wt)
+        if got is .Ok(out) && out.status is .Code { code: 0 } { return "" }
+        // Without Windows Terminal, let cmd.exe open a new window and keep it open.
+        let cmd = std.sys.command("cmd.exe")
+        std.sys.arg(mut cmd, "/d")
+        std.sys.arg(mut cmd, "/s")
+        std.sys.arg(mut cmd, "/c")
+        std.sys.arg(mut cmd, "start cmd /k docker exec -it ${id} sh")
+        return try { let _ = quick(mut cmd)?; "" } catch { std.sys.IoError { kind, .. } => "Windows refused to open a terminal: ${kind}" }
+    }
+    if std.os.target() is .MacOs {
+        let cmd = std.sys.command("/usr/bin/osascript")
+        std.sys.arg(mut cmd, "-e")
+        std.sys.arg(mut cmd, "tell application \"Terminal\" to do script \"docker exec -it ${id} sh\"")
+        return try {
+            let out = quick(mut cmd)?
+            if out.status is .Code { code: 0 } { "" } else { "macOS refused to open Terminal" }
+        } catch { std.sys.IoError { kind, .. } => "cannot run osascript: ${kind}" }
+    }
+    "hemopod cannot open a terminal on this system"
 }
 
 // ----------------------------------------------------------------------------

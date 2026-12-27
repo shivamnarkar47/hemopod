@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.wire.exchange; hemopod.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
-// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, LogSpec, Error, Meter, places(), places_on(), usual_places(), is_stopped(), list(), awake(), act(), remove(), tail(), meter(), cores_between(), Life, look()
+// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, LogSpec, Error, Meter, Mount, Inspect, places(), places_on(), usual_places(), is_stopped(), list(), awake(), act(), remove(), tail(), meter(), cores_between(), Life, look(), inspect()
 // [POS]: Docker Engine API client of hemopod. work.blood calls it from background tasks. It draws nothing, and never sends force.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.docker
@@ -339,17 +339,140 @@ priv fn life_of(w: WireState) -> Life {
     if h.status == "healthy" { .Healthy } else if h.status == "unhealthy" { .Unhealthy } else if h.status == "starting" { .Starting } else { .Up }
 }
 
+/// The body of GET /containers/{id}/json. `look` and `inspect` share this request.
+priv fn inspect_body(id: str) -> str needs { Engine } fails { Error } {
+    let reply = reply_of(Engine.call("GET", "/containers/${id}/json", "", SHORT_LIMIT)?)?
+    reply.body.into_str_lossy()
+}
+
 /// The state of container `id` now. The list gives exit codes and health only inside a sentence.
 pub fn look(id: str) -> Life needs { Engine } fails { Error } {
-    let reply = try { reply_of(Engine.call("GET", "/containers/${id}/json", "", SHORT_LIMIT)?)? } catch {
+    let body = try { inspect_body(id)? } catch {
         Error.Status { code, body } => { if code == 404 { return .Gone }; fail .Status { code, body } }
         e => fail e
     }
-    let body = reply.body.into_str_lossy()
     let w = try { std.json.decode<WireLook>(body)? } catch {
         std.json.Bad { field, expected, found, .. } => fail .Reply("container state: field ${field ?? "?"} wants ${expected}, found ${found}")
     }
     life_of(w.state)
+}
+
+// ----------------------------------------------------------------------------
+// Inspect: what the engine knows about one container
+// ----------------------------------------------------------------------------
+
+/// One place the container sees from the host, a volume, or an image.
+@derive(Eq, Show)
+pub struct Mount {
+    pub source: str
+    pub destination: str
+    /// "bind", "volume", "image", ...
+    pub kind: str
+    pub rw: bool
+}
+
+/// The details behind one container: its configuration, mounts and health checks.
+@derive(Eq)
+pub struct Inspect {
+    /// One "KEY=VALUE" line per variable.
+    pub env: Vec<str>
+    pub mounts: Vec<Mount>
+    pub labels: Map<str, str>
+    /// The restart policy name, or "".
+    pub restart_policy: str
+    pub health_status: str
+    /// The output of the newest health checks, oldest first, without empty ones.
+    pub health_log: Vec<str>
+    pub entrypoint: Vec<str>
+    pub cmd: Vec<str>
+}
+
+@derive(std.Json)
+priv struct WireCheck {
+    @std.Json(rename: "Output") output: str = ""
+}
+
+@derive(std.Json)
+priv struct WireHealthInfo {
+    @std.Json(rename: "Status") status: str = ""
+    @std.Json(rename: "Log") log: Option<Vec<WireCheck>> = .None
+}
+
+@derive(std.Json)
+priv struct WireMount {
+    @std.Json(rename: "Type") kind: str = ""
+    @std.Json(rename: "Source") source: str = ""
+    @std.Json(rename: "Destination") destination: str = ""
+    @std.Json(rename: "RW") rw: bool = true
+}
+
+@derive(std.Json)
+priv struct WireRestart {
+    @std.Json(rename: "Name") name: str = ""
+    @std.Json(rename: "MaximumRetryCount") max: u64 = 0
+}
+
+@derive(std.Json)
+priv struct WireConfig {
+    @std.Json(rename: "Env") env: Option<Vec<str>> = .None
+    @std.Json(rename: "Labels") labels: Option<Map<str, str>> = .None
+    @std.Json(rename: "Entrypoint") entrypoint: Option<Vec<str>> = .None
+    @std.Json(rename: "Cmd") cmd: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+priv struct WireHost {
+    @std.Json(rename: "RestartPolicy") restart: Option<WireRestart> = .None
+}
+
+@derive(std.Json)
+priv struct WireInspectState {
+    @std.Json(rename: "Health") health: Option<WireHealthInfo> = .None
+}
+
+@derive(std.Json)
+priv struct WireInspect {
+    @std.Json(rename: "Config") config: Option<WireConfig> = .None
+    @std.Json(rename: "HostConfig") host: Option<WireHost> = .None
+    @std.Json(rename: "Mounts") mounts: Option<Vec<WireMount>> = .None
+    @std.Json(rename: "State") state: Option<WireInspectState> = .None
+}
+
+/// The details of container `id`. The engine writes an empty list or map as null, and omits fields it does not use.
+pub fn inspect(id: str) -> Inspect needs { Engine } fails { Error } {
+    let body = inspect_body(id)?
+    let w = try { std.json.decode<WireInspect>(body)? } catch {
+        std.json.Bad { field, expected, found, .. } => fail .Reply("container inspect: field ${field ?? "?"} wants ${expected}, found ${found}")
+    }
+    let cfg = w.config.clone() ?? WireConfig {}
+    let host = w.host.clone() ?? WireHost {}
+    let health = match w.state.clone() {
+        .Some(s) => s.health.clone() ?? WireHealthInfo {}
+        .None => WireHealthInfo {}
+    }
+    let mounts: Vec<Mount> = []
+    for m in w.mounts.clone() ?? [] {
+        mounts.push(Mount { source: m.source.clone(), destination: m.destination.clone(), kind: m.kind.clone(), rw: m.rw })
+    }
+    let health_log: Vec<str> = []
+    for c in health.log.clone() ?? [] {
+        let out = c.output.trim().clone()
+        if !out.is_empty() { health_log.push(out) }
+    }
+    let restart = match host.restart.clone() {
+        .Some(r) => if r.max > 0 && r.name == "on-failure" { "${r.name} (${r.max})" } else { r.name.clone() }
+        .None => ""
+    }
+    Inspect {
+        env: cfg.env.clone() ?? []
+        mounts
+        labels: cfg.labels.clone() ?? Map.new<str, str>()
+        restart_policy: restart
+        health_status: health.status.clone()
+        health_log
+        entrypoint: cfg.entrypoint.clone() ?? []
+        cmd: cfg.cmd.clone() ?? []
+    }
 }
 
 // ----------------------------------------------------------------------------
