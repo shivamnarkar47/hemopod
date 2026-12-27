@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.model (State, can, gauge_of); hemopod.parts; hemopod.theme; hemopod.words; hemopod.logs.wrap
+// [INPUT]: depends on hemopod.model (State, can, can_remove, gauge_of); hemopod.parts; hemopod.theme; hemopod.words; hemopod.logs.wrap
 // [OUTPUT]: provides draw(state, look, width, height, view), find_id(id)
 // [POS]: the page of one container: its project on the left, then its actions, its resource use and its log
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -91,6 +91,7 @@ priv fn head(s: hemopod.model.State, c: hemopod.docker.Container, i: u64, with_b
                 hemopod.parts.button(mut v, "stop", "Stop", .Plain, s.open && hemopod.model.can(s, .Stop, i), .Do { act: .Stop, whom })
             } else {
                 hemopod.parts.button(mut v, "start", "Start", .Plain, s.open && hemopod.model.can(s, .Start, i), .Do { act: .Start, whom })
+                hemopod.parts.button(mut v, "remove", "Remove", .Danger, s.open && hemopod.model.can_remove(s, i), .Remove { whom })
             }
         }
     }

@@ -1,5 +1,5 @@
 // [INPUT]: depends on hemopod.model
-// [OUTPUT]: provides tests of selection, questions, actions on one container and on a project including restart all, groups, measurements, log following failure states and the splash clock
+// [OUTPUT]: provides tests of selection, questions, actions and removals on one container and on a project including restart all, groups, measurements, log following failure states and the splash clock
 // [POS]: test sibling of model.blood
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model_tests
@@ -20,6 +20,15 @@ priv fn opened() -> hemopod.model.State {
 priv fn one(act: hemopod.docker.Act, id: str) -> hemopod.model.Msg { .Do { act, whom: .Box(hemopod.model.key_of(id)) } }
 
 priv fn all(act: hemopod.docker.Act, project: str) -> hemopod.model.Msg { .Do { act, whom: .Project(hemopod.model.key_of(project)) } }
+
+priv fn remove(whom: hemopod.model.Whom) -> hemopod.model.Msg { .Remove { whom } }
+
+/// The ids of the removals that wait for the background, in order.
+priv fn removing(s: hemopod.model.State) -> str {
+    let ids: Vec<str> = []
+    for j in s.jobs { if j is .Remove { id, .. } { ids.push(id.clone()) } }
+    std.text.join(ids, ", ")
+}
 
 priv fn boxed(id: str, project: str, state: str) -> hemopod.docker.Container {
     let c = box(id, "${project}-${id}", state)
@@ -90,7 +99,7 @@ test "stop and restart run only after a yes" {
     assert !s.asking && s.jobs.len() == 0
     hemopod.model.update(mut s, one(.Restart, "a1"))
     hemopod.model.update(mut s, .Confirm)
-    assert s.jobs.len() == 1 && s.busy[0].act == .Restart
+    assert s.jobs.len() == 1 && s.busy[0].work == .Act(.Restart)
 }
 
 test "the question goes away when its container stopped or the engine fails" {
@@ -389,13 +398,13 @@ test "each container is busy by itself and gets no action twice" {
     let s = home()
     hemopod.model.update(mut s, one(.Stop, "s1"))
     hemopod.model.update(mut s, .Confirm)
-    assert hemopod.model.busy_with(s, "s1") == .Some(.Stop) && hemopod.model.busy_with(s, "s2") is .None
+    assert hemopod.model.busy_with(s, "s1") == .Some(.Act(.Stop)) && hemopod.model.busy_with(s, "s2") is .None
     hemopod.model.update(mut s, one(.Stop, "s1"))
     assert !s.asking
     hemopod.model.update(mut s, all(.Stop, "shop"))
     hemopod.model.update(mut s, .Confirm)
     assert sent(s) == "stop s1, stop s2, stop s3"
-    assert hemopod.model.working(s, [1, 2, 3, 4]) == .Some((.Stop, 3)) && !hemopod.model.can_any(s, .Stop, [1, 2, 3, 4])
+    assert hemopod.model.working(s, [1, 2, 3, 4]) == .Some((.Act(.Stop), 3)) && !hemopod.model.can_any(s, .Stop, [1, 2, 3, 4])
     hemopod.model.update(mut s, all(.Stop, "shop"))
     assert !s.asking && hemopod.model.can_any(s, .Stop, [0])
 }
@@ -408,7 +417,7 @@ test "every failure of a group is shown, and the rest goes on" {
     let _ = hemopod.model.apply(mut s, .Acted { id: "s2", name: "shop-s2", act: .Stop, why: "" })
     let _ = hemopod.model.apply(mut s, .Acted { id: "s3", name: "shop-s3", act: .Stop, why: "slow" })
     assert s.noticed && s.notices.len() == 2 && s.notices[0] == "Could not stop shop-s1: denied" && s.notices[1] == "Could not stop shop-s3: slow"
-    assert hemopod.model.busy_with(s, "s1") is .None && hemopod.model.busy_with(s, "s2") == .Some(.Stop)
+    assert hemopod.model.busy_with(s, "s1") is .None && hemopod.model.busy_with(s, "s2") == .Some(.Act(.Stop))
     // After a dismissal the next failure starts a new notice.
     hemopod.model.update(mut s, .Dismiss)
     let _ = hemopod.model.apply(mut s, .Acted { id: "m1", name: "maps-m1", act: .Stop, why: "no" })
@@ -466,4 +475,103 @@ test "a tile says what its container waits for, and the notice why it never star
     assert hemopod.model.question(s).what.contains("What still waits to start stays stopped.")
     assert hemopod.model.apply(mut s, .Ordered([.Free("b"), .Told("shop: b was not started, because a is unhealthy")]))
     assert hemopod.model.can(s, .Start, 1) && s.noticed && s.notices.len() == 1
+}
+
+test "removing one stopped container asks with its name and sends one job after a yes" {
+    let s = opened()
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    let q = hemopod.model.question(s)
+    assert s.asking && q.verb == "Remove" && q.title == "Remove db?" && q.what.contains("volumes are kept")
+    assert removing(s) == ""
+    hemopod.model.update(mut s, .Cancel)
+    hemopod.model.update(mut s, .Confirm)
+    assert removing(s) == ""
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    hemopod.model.update(mut s, .Confirm)
+    assert !s.asking && removing(s) == "b2" && hemopod.model.busy_with(s, "b2") == .Some(.Remove)
+    assert hemopod.model.doing(s, "b2") == "removing"
+}
+
+test "only stopped containers can be removed" {
+    let s = hemopod.model.State {}
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("a", "p", "running"), boxed("b", "p", "paused"), boxed("c", "p", "restarting"), boxed("d", "p", "removing"), boxed("e", "p", "exited"), boxed("f", "p", "created"), boxed("g", "p", "dead")]))
+    s.jobs.clear()
+    for i in 0..4 { assert !hemopod.model.can_remove(s, i) }
+    for i in 4..7 { assert hemopod.model.can_remove(s, i) }
+    for id in ["a", "b", "c", "d"] {
+        hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of(id))))
+        assert !s.asking
+    }
+    let _ = hemopod.model.apply(mut s, .ListFailed { why: "slow", offline: false })
+    assert !hemopod.model.can_remove(s, 4)
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("e", "p", "exited")]))
+    s.turning = .Some(.Off)
+    assert !hemopod.model.can_remove(s, 0)
+}
+
+test "remove stopped on a Compose project asks for the count and never covers standalone" {
+    let s = home()
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("m1", "maps", "exited"), boxed("s1", "shop", "running"), boxed("s2", "shop", "exited"), boxed("s3", "shop", "created"), boxed("s4", "shop", "dead"), boxed("x1", "standalone", "exited"), boxed("x2", "standalone", "exited")]))
+    s.jobs.clear()
+    hemopod.model.update(mut s, remove(.Project(hemopod.model.key_of("shop"))))
+    let q = hemopod.model.question(s)
+    assert s.asking && q.verb == "Remove" && q.title == "Remove 3 stopped containers?" && q.what.contains("volumes are kept")
+    assert removing(s) == ""
+    hemopod.model.update(mut s, .Confirm)
+    assert removing(s) == "s2, s3, s4"
+    assert !hemopod.model.can_remove(s, 1)
+    // A search hides part of a project, so no project-wide removal then.
+    let t = home()
+    hemopod.model.update(mut t, .Filter("shop"))
+    hemopod.model.update(mut t, remove(.Project(hemopod.model.key_of("shop"))))
+    assert !t.asking
+    hemopod.model.update(mut t, .Filter(""))
+    hemopod.model.update(mut t, remove(.Project(hemopod.model.key_of("standalone"))))
+    assert !t.asking && removing(t) == ""
+}
+
+test "a removal question keeps its targets and drops what changed" {
+    let s = home()
+    hemopod.model.update(mut s, remove(.Project(hemopod.model.key_of("shop"))))
+    let _ = hemopod.model.apply(mut s, .Listed([boxed("s4", "shop", "running"), boxed("s5", "shop", "exited")]))
+    assert !s.asking
+    hemopod.model.update(mut s, .Confirm)
+    assert removing(s) == ""
+    let t = home()
+    hemopod.model.update(mut t, remove(.Box(hemopod.model.key_of("s4"))))
+    let _ = hemopod.model.apply(mut t, .Listed([boxed("s4", "shop", "exited"), boxed("s9", "shop", "exited")]))
+    hemopod.model.update(mut t, one(.Start, "s4"))
+    hemopod.model.update(mut t, remove(.Box(hemopod.model.key_of("s9"))))
+    hemopod.model.update(mut t, .Confirm)
+    assert removing(t) == "s4" && hemopod.model.question(t).title == "Remove shop-s4?"
+}
+
+test "a removal keeps its container busy until the list answers and closes its page" {
+    let s = opened()
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    s.jobs.clear()
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    hemopod.model.update(mut s, .Confirm)
+    assert s.open && s.picked == "b2" && removing(s) == "b2"
+    assert !hemopod.model.can_remove(s, 1) && hemopod.model.working(s, [0, 1]) == .Some((.Remove, 1))
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    assert !s.asking && removing(s) == "b2"
+    s.jobs.clear()
+    assert hemopod.model.apply(mut s, .Removed { id: "b2", name: "db", why: "" })
+    assert !s.open && s.busy.len() == 1 && s.busy[0].done && s.jobs[0] is .Watch(_)
+    let _ = hemopod.model.apply(mut s, .Listed([box("a1", "web", "running")]))
+    assert s.busy.len() == 0 && !s.noticed
+}
+
+test "a failed removal says why and keeps the page open" {
+    let s = opened()
+    hemopod.model.update(mut s, .Open(hemopod.model.key_of("b2")))
+    s.jobs.clear()
+    hemopod.model.update(mut s, remove(.Box(hemopod.model.key_of("b2"))))
+    hemopod.model.update(mut s, .Confirm)
+    s.jobs.clear()
+    assert hemopod.model.apply(mut s, .Removed { id: "b2", name: "db", why: "it is not stopped" })
+    assert s.open && s.picked == "b2" && s.noticed
+    assert s.notices[0] == "Could not remove db: it is not stopped" && hemopod.model.busy_with(s, "b2") is .None
+    assert s.jobs[0] is .Poll
 }

@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.docker (Container, Act); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line; hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
-// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, StatusFilter, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_any(state, act, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
-// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter and project restart; no I/O: work for the background goes to State.jobs.
+// [INPUT]: depends on hemopod.docker (Container, Act, is_stopped); hemopod.order (Round, Word, plan); hemopod.desktop.Turn; hemopod.host.Reading; hemopod.logs.Line; hemopod.cleanup (Page, Act); hemopod.disk (Chore, Found); hemopod.links; hemopod.seek
+// [OUTPUT]: provides HISTORY, SAMPLE_S, SPLASH_S, SPLASH_OUT_S, State, Ask, Errand, Target, Whom, Work, StatusFilter, Question, Msg, News, Job, Pane, Graph, update(state, msg), apply(state, news), tick(state, seconds), splashing(state), groups(rows), can(state, act, row), can_remove(state, row), can_any(state, act, rows), can_remove_any(state, rows), working(state, rows), question(state), can_turn(state, turn), running(state), doing(state, id), waiting(state, rows), picked_row(state), gauge_of(state, id), rest(state), wake(state)
+// [POS]: view state of hemopod and every rule that changes it, including the home page's status filter and project restart; no I/O: work for the background goes to State.jobs. Nothing is removed without a fixed set of targets and a yes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.model
 
@@ -63,6 +63,8 @@ pub enum Msg {
     Engine(hemopod.desktop.Turn)
     /// Starts containers. Stop and restart ask first.
     Do { act: hemopod.docker.Act, whom: Whom }
+    /// Removes stopped containers. Asks first.
+    Remove { whom: Whom }
     Confirm
     Cancel
     /// Shows or hides the stopped containers of the project whose `key_of` this is.
@@ -104,6 +106,8 @@ pub enum News {
     LogFailed { id: str, why: str }
     /// `why` is "" when the action worked.
     Acted { id: str, name: str, act: hemopod.docker.Act, why: str }
+    /// One stopped container was removed. `why` is "" when it worked.
+    Removed { id: str, name: str, why: str }
     /// The engine reached the wanted state, or `why` it did not.
     Turned { turn: hemopod.desktop.Turn, why: str }
     Measured(Vec<Usage>)
@@ -124,6 +128,8 @@ pub enum Job {
     /// Reads the log of this container until the next Watch. "" reads none.
     Watch(str)
     Act { id: str, name: str, act: hemopod.docker.Act }
+    /// Removes one stopped container without force, keeping its volumes.
+    Remove { id: str, name: str }
     Engine(hemopod.desktop.Turn)
     /// Measures these containers until the next Measure.
     Measure(Vec<str>)
@@ -153,6 +159,8 @@ pub struct Errand {
 /// What waits for a yes.
 pub enum Ask {
     Boxes(Errand)
+    /// The stopped containers chosen when the user asked. None is ever added later.
+    Removal(Vec<Target>)
     EngineOff
 }
 
@@ -163,9 +171,21 @@ pub struct Question {
     pub what: str
 }
 
+/// What a background task is doing to one container.
+@derive(Copy, Eq)
+pub enum Work {
+    Act(hemopod.docker.Act)
+    Remove
+}
+
+/// The word for `w` while it runs.
+pub fn Work.doing(w: Work) -> str {
+    match w { .Act(a) => a.doing(), .Remove => "removing" }
+}
+
 pub struct Busy {
     pub id: str
-    pub act: hemopod.docker.Act
+    pub work: Work
     /// The engine did it, and the list does not show it yet.
     pub done: bool = false
     /// What it waits for, such as "waiting for db", or "".
@@ -274,8 +294,8 @@ pub fn is_up(c: hemopod.docker.Container) -> bool {
 
 pub fn splashing(s: State) -> bool { s.splash < SPLASH_S }
 
-pub fn busy_with(s: State, id: str) -> Option<hemopod.docker.Act> {
-    for b in s.busy { if b.id == id { return .Some(b.act) } }
+pub fn busy_with(s: State, id: str) -> Option<Work> {
+    for b in s.busy { if b.id == id { return .Some(b.work) } }
     .None
 }
 
@@ -301,30 +321,42 @@ pub fn can(s: State, act: hemopod.docker.Act, i: u64) -> bool {
     }
 }
 
+/// True when row `i` is stopped and can be removed now.
+pub fn can_remove(s: State, i: u64) -> bool {
+    if !s.trouble.is_empty() || s.turning.is_some() || busy_with(s, s.rows[i].id).is_some() { return false }
+    hemopod.docker.is_stopped(s.rows[i])
+}
+
 /// "Start all" leaves out what `compose run` made for one command.
-priv fn spares(s: State, act: hemopod.docker.Act, i: u64) -> bool { act == .Start && s.rows[i].once }
+priv fn spares(s: State, work: Work, i: u64) -> bool { work == .Act(.Start) && s.rows[i].once }
 
 /// True when `act` for a project makes sense for at least one of these rows.
 pub fn can_any(s: State, act: hemopod.docker.Act, rows: Vec<u64>) -> bool {
-    for i in rows { if can(s, act, i) && !spares(s, act, i) { return true } }
+    for i in rows { if can(s, act, i) && !spares(s, .Act(act), i) { return true } }
+    false
+}
+
+/// True when at least one of these rows can be removed now.
+pub fn can_remove_any(s: State, rows: Vec<u64>) -> bool {
+    for i in rows { if can_remove(s, i) { return true } }
     false
 }
 
 /// The first action that runs in these rows, and how many of them it runs for.
-pub fn working(s: State, rows: Vec<u64>) -> Option<(hemopod.docker.Act, u64)> {
-    let first: Option<hemopod.docker.Act> = .None
+pub fn working(s: State, rows: Vec<u64>) -> Option<(Work, u64)> {
+    let first: Option<Work> = .None
     let n: u64 = 0
     for i in rows {
-        let .Some(act) = busy_with(s, s.rows[i].id) else { continue }
-        if first is .None { first = .Some(act) }
-        if first == .Some(act) { n += 1 }
+        let .Some(work) = busy_with(s, s.rows[i].id) else { continue }
+        if first is .None { first = .Some(work) }
+        if first == .Some(work) { n += 1 }
     }
-    if first is .Some(act) { .Some((act, n)) } else { .None }
+    if first is .Some(work) { .Some((work, n)) } else { .None }
 }
 
 /// The word for a container while an action runs for it, or "".
 pub fn doing(s: State, id: str) -> str {
-    for b in s.busy { if b.id == id { return if b.wait.is_empty() { b.act.doing() } else { b.wait.clone() } } }
+    for b in s.busy { if b.id == id { return if b.wait.is_empty() { b.work.doing() } else { b.wait.clone() } } }
     ""
 }
 
@@ -341,9 +373,22 @@ priv fn targets_of(s: State, act: hemopod.docker.Act, whom: Whom) -> Vec<Target>
     for i in 0..s.rows.len() {
         let meant = match whom {
             .Box(key) => key_of(s.rows[i].id) == key
-            .Project(key) => key_of(s.rows[i].project) == key && !spares(s, act, i)
+            .Project(key) => key_of(s.rows[i].project) == key && !spares(s, .Act(act), i)
         }
         if meant && can(s, act, i) { out.push(Target { id: s.rows[i].id.clone(), name: s.rows[i].name.clone() }) }
+    }
+    out
+}
+
+/// The stopped containers of `whom` that may be removed now. "standalone" has no project of its own.
+priv fn removal_targets_of(s: State, whom: Whom) -> Vec<Target> {
+    let out: Vec<Target> = []
+    for i in 0..s.rows.len() {
+        let meant = match whom {
+            .Box(key) => key_of(s.rows[i].id) == key
+            .Project(key) => key_of(s.rows[i].project) == key && s.rows[i].project != "standalone"
+        }
+        if meant && can_remove(s, i) { out.push(Target { id: s.rows[i].id.clone(), name: s.rows[i].name.clone() }) }
     }
     out
 }
@@ -358,6 +403,15 @@ priv fn left_of(s: State, e: Errand) -> Vec<Target> {
     let out: Vec<Target> = []
     for t in e.targets {
         for i in 0..s.rows.len() { if s.rows[i].id == t.id && can(s, e.act, i) { out.push(t.clone()) } }
+    }
+    out
+}
+
+/// The targets of a removal that still make sense for a newer list.
+priv fn removal_left_of(s: State, targets: Vec<Target>) -> Vec<Target> {
+    let out: Vec<Target> = []
+    for t in targets {
+        for i in 0..s.rows.len() { if s.rows[i].id == t.id && can_remove(s, i) { out.push(t.clone()) } }
     }
     out
 }
@@ -383,6 +437,16 @@ pub fn question(s: State) -> Question {
                 else { "It stays stopped until you start it again. The other containers keep running." }
             Question { verb, title: "${verb} ${if e.targets.len() > 0 { e.targets[0].name.clone() } else { "" }}?", what }
         }
+        .Removal(targets) => {
+            let n = targets.len()
+            let title = if n == 1 { "Remove ${targets[0].name.clone()}?" } else { "Remove ${n} stopped containers?" }
+            let what = if n == 1 {
+                "This deletes the stopped container and its writable layer. Its image and volumes are kept. This cannot be undone."
+            } else {
+                "This deletes the chosen stopped containers and their writable layers. Their images and volumes are kept. This cannot be undone."
+            }
+            Question { verb: "Remove", title, what }
+        }
     }
 }
 
@@ -406,10 +470,15 @@ priv fn review(mut s: State) {
     match s.ask {
         .EngineOff => { s.asking = can_turn(s, .Off); return }
         .Boxes(e) => left = left_of(s, e)
+        .Removal(targets) => left = removal_left_of(s, targets)
     }
     // The words stay as they were while the question leaves.
     if left.len() == 0 { s.asking = false; return }
-    if s.ask is .Boxes(e) { s.ask = .Boxes(Errand { act: e.act, project: e.project.clone(), targets: left }) }
+    match s.ask {
+        .Boxes(e) => { s.ask = .Boxes(Errand { act: e.act, project: e.project.clone(), targets: left }) }
+        .Removal(_) => { s.ask = .Removal(left) }
+        .EngineOff => {}
+    }
 }
 
 priv fn turn_to(mut s: State, turn: hemopod.desktop.Turn) {
@@ -477,7 +546,7 @@ priv fn perform(mut s: State, act: hemopod.docker.Act, project: str, targets: Ve
     // A notice of actions that still run stays, so that a new one does not hide what failed.
     if s.busy.len() == 0 { s.noticed = false }
     for t in targets {
-        s.busy.push(Busy { id: t.id.clone(), act, wait: if project.is_empty() { "" } else { hemopod.order.WAITING.clone() } })
+        s.busy.push(Busy { id: t.id.clone(), work: .Act(act), wait: if project.is_empty() { "" } else { hemopod.order.WAITING.clone() } })
         if project.is_empty() { s.jobs.push(.Act { id: t.id.clone(), name: t.name.clone(), act }) }
     }
     if !project.is_empty() { s.jobs.push(.Order(hemopod.order.plan(act, project, s.rows, [t.id.clone() for t in targets]))) }
@@ -555,17 +624,32 @@ pub fn update(mut s: State, msg: Msg) {
             s.ask = .Boxes(Errand { act, project, targets })
             s.asking = true
         }
+        .Remove { whom } => {
+            if s.asking || s.clean.open { return }
+            // A search or a status chip hides part of a project, so nothing here removes all of it then.
+            if whom is .Project(_) && (!s.filter.is_empty() || s.status_filter != .All) { return }
+            let targets = removal_targets_of(s, whom)
+            if targets.len() == 0 { return }
+            s.ask = .Removal(targets)
+            s.asking = true
+        }
         .Confirm => {
             if !s.asking { return }
             s.asking = false
-            let act: hemopod.docker.Act = .Stop
-            let left: Vec<Target> = []
-            let project = ""
             match s.ask {
                 .EngineOff => { if can_turn(s, .Off) { turn_to(mut s, .Off) }; return }
-                .Boxes(e) => { act = e.act; project = e.project.clone(); left = left_of(s, e) }
+                .Boxes(e) => {
+                    let left = left_of(s, e)
+                    if left.len() > 0 { perform(mut s, e.act, e.project.clone(), left) }
+                }
+                .Removal(targets) => {
+                    if s.busy.len() == 0 { s.noticed = false }
+                    for t in removal_left_of(s, targets) {
+                        s.busy.push(Busy { id: t.id.clone(), work: .Remove })
+                        s.jobs.push(.Remove { id: t.id.clone(), name: t.name.clone() })
+                    }
+                }
             }
-            if left.len() > 0 { perform(mut s, act, project, left) }
         }
         .Port { key, outside } => {
             if s.asking || s.clean.open { return }
@@ -716,7 +800,17 @@ pub fn apply(mut s: State, move news: News) -> bool {
         .Acted { id, name, act, why } => {
             // A container stays busy until the list shows the change, so that no second click gets in between.
             s.busy.retain { b => b.id != id }
-            if why.is_empty() { s.busy.push(Busy { id, act, done: true }) } else { tell(mut s, "Could not ${act.word()} ${name}: ${why}") }
+            if why.is_empty() { s.busy.push(Busy { id, work: .Act(act), done: true }) } else { tell(mut s, "Could not ${act.word()} ${name}: ${why}") }
+            s.jobs.push(.Poll)
+            true
+        }
+        .Removed { id, name, why } => {
+            s.busy.retain { b => b.id != id }
+            if why.is_empty() {
+                s.busy.push(Busy { id: id.clone(), work: .Remove, done: true })
+                // The page of a removed container must not stay on screen.
+                if s.open && id == s.picked { close(mut s) }
+            } else { tell(mut s, "Could not remove ${name}: ${why}") }
             s.jobs.push(.Poll)
             true
         }

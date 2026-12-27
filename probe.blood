@@ -1,5 +1,5 @@
-// [INPUT]: depends on hemopod.model; hemopod.work and hemopod.round (the loops); hemopod.docker (list, tail, meter, act, places, Engine.Live); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks; hemopod.disk
-// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`, `probe all start|stop PROJECT [start|stop|restart|quit ID MS]`, `probe disk`, and with DOCKER_HOST set `probe drop cache`, `probe drop image ID TAGS`, `probe drop volume NAME MADE`
+// [INPUT]: depends on hemopod.model; hemopod.work and hemopod.round (the loops); hemopod.docker (list, tail, meter, act, remove, places, Engine.Live); hemopod.desktop.complaint; hemopod.npipe.Kernel; std.tasks.PoolTasks; hemopod.disk
+// [OUTPUT]: provides main, a second entry: `probe`, `probe logs ID`, `probe stats ID`, `probe question`, `probe start|stop|restart ID`, `probe all start|stop PROJECT [start|stop|restart|quit ID MS]`, `probe disk`, and with DOCKER_HOST set `probe remove ID`, `probe drop cache`, `probe drop image ID TAGS`, `probe drop volume NAME MADE`
 // [POS]: console face of the engine client, beside the window in main.blood. fake/e2e.mjs drives it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.probe
@@ -39,6 +39,13 @@ priv fn answer(args: Vec<str>) -> str needs { hemopod.docker.Engine, std.tasks.T
         return all(a, args[2], args[3], args[4], std.num.parse_u64(args[5]) ?? 0)?
     }
     if args.len() == 1 && args[0] == "disk" { return disk()? }
+    if args[0] == "remove" {
+        // A slip on the command line must not reach the engine of this PC.
+        if (std.sys.Env.var("DOCKER_HOST") ?? "").is_empty() { fail .Reply("remove wants DOCKER_HOST, so that it never deletes by accident") }
+        if args.len() != 2 { fail .Reply("usage: probe remove ID") }
+        let why = hemopod.docker.remove(args[1])
+        return if why.is_empty() { "done\n" } else { "kept: ${why}\n" }
+    }
     if args[0] == "drop" {
         // A slip on the command line must not reach the engine of this PC.
         if (std.sys.Env.var("DOCKER_HOST") ?? "").is_empty() { fail .Reply("drop wants DOCKER_HOST, so that it never deletes by accident") }

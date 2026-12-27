@@ -1,6 +1,6 @@
-// [INPUT]: depends on hemopod.model (State, StatusFilter, groups, gauges); hemopod.board; hemopod.parts; hemopod.seek; hemopod.theme; hemopod.words
+// [INPUT]: depends on hemopod.model (State, StatusFilter, groups, gauges, can_remove_any); hemopod.board; hemopod.parts; hemopod.seek; hemopod.theme; hemopod.words
 // [OUTPUT]: provides Plan, plan(state, view), draw(state, plan, look, view), tile_face, TILE_PAD, TILE_GAP, spot(state, plan), disk_face, disk_spot(w), find_id()
-// [POS]: the home page: this PC on top, the search and status chips, then the containers by project, each with its stop, start or restart. view.blood lays the page of one container over it.
+// [POS]: the home page: this PC on top, the search and status chips, then the containers by project, each with its stop, start, restart or remove stopped. view.blood lays the page of one container over it.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.home
 
@@ -263,9 +263,9 @@ priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod
         v.row("head", ui.Box { h: .Fixed(hemopod.board.HEAD_H), align: .Center, gap: 10.0 }) { mut v =>
             v.text("name", s.shown[gi].name, k.head)
             v.text("live", if live == 0 { "not running" } else { "${live} running" }, k.muted)
-            if work is .Some((act, n)) {
+            if work is .Some((work, n)) {
                 let late = hemopod.model.waiting(s, all)
-                let text = if late == 0 { "${n} ${act.doing()}" } else if n > late { "${n - late} ${act.doing()}, ${late} waiting" } else { "${late} waiting" }
+                let text = if late == 0 { "${n} ${work.doing()}" } else if n > late { "${n - late} ${work.doing()}, ${late} waiting" } else { "${late} waiting" }
                 v.text("work", text, k.warn)
             }
             v.space()
@@ -281,6 +281,10 @@ priv fn project(s: hemopod.model.State, p: Plan, gi: u64, hide: bool, k: hemopod
                 } else {
                     hemopod.parts.small_button(mut v, "start", "Start all", !s.open && hemopod.model.can_any(s, .Start, s.shown[gi].idle), .Do { act: .Start, whom })
                 }
+            }
+            // Only a Compose project whose stopped containers are shown offers to remove them, never during a search or status filter.
+            if !narrowed && open && s.shown[gi].name != "standalone" && idle > 0 {
+                hemopod.parts.small_button(mut v, "remove_stopped", "Remove stopped", !s.open && hemopod.model.can_remove_any(s, s.shown[gi].idle), .Remove { whom })
             }
         }
         v.col("live_tiles", ui.Box { h: .Fixed(hemopod.board.block(live, p.cols)) }) { mut v =>

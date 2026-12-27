@@ -1,6 +1,6 @@
 // [INPUT]: depends on hemopod.wire.exchange; hemopod.logs.lines_of; std.json; std.tasks.Tasks; std.sys.Clock
-// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, Error, Meter, places(), places_on(), usual_places(), list(), awake(), act(), tail(), meter(), cores_between(), Life, look()
-// [POS]: Docker Engine API client of hemopod. work.blood calls it from background tasks. It draws nothing.
+// [OUTPUT]: provides service Engine (call), layers Engine.Live and Engine.Canned, Container, Port, Act, Error, Meter, places(), places_on(), usual_places(), is_stopped(), list(), awake(), act(), remove(), tail(), meter(), cores_between(), Life, look()
+// [POS]: Docker Engine API client of hemopod. work.blood calls it from background tasks. It draws nothing, and never sends force.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 namespace hemopod.docker
 
@@ -21,6 +21,8 @@ priv const LOG_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 8_388_608
 priv const METER_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 1_048_576, ms: 5_000 }
 /// A container may take its whole stop grace period before the engine answers.
 priv const ACT_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 1_048_576, ms: 120_000 }
+/// Removing a stopped container waits for the engine to unmount its filesystem.
+priv const REMOVE_LIMIT: hemopod.wire.Limit = hemopod.wire.Limit { bytes: 1_048_576, ms: 120_000 }
 
 @derive(Show)
 pub enum Error {
@@ -217,6 +219,12 @@ pub struct Container {
     /// The services it needs, as Compose writes them. See hemopod.order.needs_of.
     pub depends_on: str = ""
 }
+
+/// The engine state words Docker removes without force. Volumes stay unless asked otherwise.
+priv fn stopped_word(word: str) -> bool { word == "exited" || word == "created" || word == "dead" }
+
+/// True when `c` is stopped and may be removed without force.
+pub fn is_stopped(c: Container) -> bool { stopped_word(c.state) }
 
 /// The API object. The engine is written in Go and encodes an empty list or map as null.
 @derive(std.Json)
@@ -434,6 +442,29 @@ pub fn Act.doing(a: Act) -> str {
 /// Runs `a` on container `id` and returns when the engine is done. A container already in the wanted state succeeds.
 pub fn act(id: str, a: Act) needs { Engine } fails { Error } {
     let _ = reply_of(Engine.call("POST", "/containers/${id}/${a.word()}", "", ACT_LIMIT)?)?
+}
+
+/// Deletes stopped container `id` without force, keeping its volumes. Returns "" when it worked, or why it did not.
+/// Its state is read again right before the delete; the engine refuses a running container on its own too.
+pub fn remove(id: str) -> str needs { Engine } {
+    let got: Result<str, Error> = try { remove_of(id)? }
+    match got {
+        .Ok(why) => why
+        .Err(e) => e.words()
+    }
+}
+
+priv fn remove_of(id: str) -> str needs { Engine } fails { Error } {
+    let reply = try { reply_of(Engine.call("GET", "/containers/${id}/json", "", SHORT_LIMIT)?)? } catch {
+        Error.Status { code: 404, .. } => return "it is already gone"
+        e => fail e
+    }
+    let w = try { std.json.decode<WireLook>(reply.body.into_str_lossy())? } catch {
+        std.json.Bad { field, expected, found, .. } => return "container state: field ${field ?? "?"} wants ${expected}, found ${found}"
+    }
+    if !stopped_word(w.state.status) { return "it is not stopped" }
+    let _ = reply_of(Engine.call("DELETE", "/containers/${id}", "", REMOVE_LIMIT)?)?
+    ""
 }
 
 priv fn tail_of(id: str, count: u64) -> Vec<hemopod.logs.Line> from {} needs { Engine } fails { Error } {

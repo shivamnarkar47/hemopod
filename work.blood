@@ -1,4 +1,4 @@
-// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
+// [INPUT]: depends on hemopod.round.Call; hemopod.docker (Engine, list, awake, act, remove, tail, meter); hemopod.desktop (launch, complaint); hemopod.host (open, read); hemopod.model (News, Job); std.sync.Channel; std.tasks; hemopod.disk
 // [OUTPUT]: provides Deed, hand_out, poll_loop, log_loop, act_loop, meter_loop, pc_loop, turn_loop, start_engine, clean_loop
 // [POS]: background side of hemopod. main.blood forks the loops. They alone wait for the engine and read this PC, and answer with News.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -18,10 +18,10 @@ priv const METER_FIRST_NS: u64 = 400_000_000
 priv const PC_MS: i64 = hemopod.model.SAMPLE_S.to_i64() * 1000
 priv const PC_FIRST_MS: i64 = 400
 
-pub struct Deed {
-    pub id: str
-    pub name: str
-    pub act: hemopod.docker.Act
+/// One action or removal for `act_loop`.
+pub enum Deed {
+    Act { id: str, name: str, act: hemopod.docker.Act }
+    Remove { id: str, name: str }
 }
 
 /// Gives one job to the task that does it. Never waits.
@@ -32,7 +32,12 @@ pub fn hand_out(poke: std.sync.Channel<u8>, watch: std.sync.Channel<str>, deeds:
         .Act { id, name, act } => {
             // A project on its way up has to know that one of its containers goes down.
             if act != .Start { let _ = calls.try_send(.Halt { id: id.clone(), back: act == .Restart }) }
-            let _ = deeds.try_send(Deed { id, name, act })
+            let _ = deeds.try_send(.Act { id, name, act })
+        }
+        .Remove { id, name } => {
+            // A project on its way up must not start a container that is being removed.
+            let _ = calls.try_send(.Halt { id: id.clone(), back: false })
+            let _ = deeds.try_send(.Remove { id, name })
         }
         .Engine(turn) => { let _ = turns.try_send(turn) }
         .Measure(ids) => { let _ = targets.try_send(move ids) }
@@ -85,12 +90,20 @@ pub fn log_loop(news: std.sync.Channel<hemopod.model.News>, watch: std.sync.Chan
     }
 }
 
-/// Runs actions one after the other. Several of these loops share the queue.
+/// Runs actions and removals one after the other. Several of these loops share the queue.
 pub fn act_loop(news: std.sync.Channel<hemopod.model.News>, deeds: std.sync.Channel<Deed>) needs { hemopod.docker.Engine } {
     loop {
         let deed = try { deeds.recv()? } catch { std.sync.ChannelClosed {} => return }
-        let why = try { hemopod.docker.act(deed.id, deed.act)?; "" } catch { e => e.words() }
-        if news.send(.Acted { id: deed.id.clone(), name: deed.name.clone(), act: deed.act, why }).is_err() { return }
+        match move deed {
+            .Act { id, name, act } => {
+                let why = try { hemopod.docker.act(id, act)?; "" } catch { e => e.words() }
+                if news.send(.Acted { id, name, act, why }).is_err() { return }
+            }
+            .Remove { id, name } => {
+                let why = hemopod.docker.remove(id)
+                if news.send(.Removed { id, name, why }).is_err() { return }
+            }
+        }
     }
 }
 
