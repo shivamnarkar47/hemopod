@@ -22,8 +22,9 @@ Package {
             libs: ["shell32", "user32", "dwmapi"]
         }
         macos: Link {
-            c_sources: ["tray/mac.c"]
-            c_flags: ["-std=c23"]
+            c_sources: ["tray/mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit", "UserNotifications"]
         }
     }
 }

@@ -17,7 +17,7 @@ directory:
   mac/: Hemopod.app and its disk image for macOS (Info.plist, icon.swift, bundle.sh), the install of Blood on a runner, and the launch check (smoke.sh, window.swift)
   .github/: macos.yml checks, builds and launches the app on every push; a tag that equals the version adds the disk image to its release; windows.yml does the same for Windows with setup.exe, then publishes the website
   win/: the install of Blood on a Windows runner (install-blood.ps1), and the check that the setup installs, opens and removes Hemopod (smoke.ps1; only on a runner)
-  tray/: the icon in the notification area in C (win.c), and its empty stand-in for macOS (mac.c)
+  tray/: the icon in the notification area in C (win.c) and the menu bar icon in Objective-C (mac.m)
   fake/: stand-in Docker engine and the end-to-end checks that use it
   docs/: screenshots of README.md and of the website, taken against the fake engine
   site/: the website, a package of its own; main.blood writes index.html from page.blood (words and structure) and html.blood (escaping, coloured code), html_tests.blood tests them, serve.mjs shows the result on this PC, publish.sh puts it on the branch gh-pages

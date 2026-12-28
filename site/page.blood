@@ -99,13 +99,13 @@ priv const FEATURES: [(str, str); 10] = [
     ("remove stopped containers", "delete a stopped container or use Remove stopped on an unfolded Compose project. never forced, volumes are kept."),
     ("disk cleanup", "clear build cache, unused images and unused local volumes (confirm by typing delete). every delete asks first and never forces."),
     ("auto-updater", "checks GitHub Releases on startup and on demand, verifies SHA-256 digests, and installs/restarts on Windows (or opens the verified .dmg on macOS)."),
-    ("crash alerts (Windows)", "with its window closed, an icon stays and tells you when a container crashes, runs out of memory, loops or turns unhealthy."),
+    ("crash alerts", "with its window closed, its icon stays (notification area on Windows, menu bar on macOS) and tells you when a container crashes, runs out of memory, loops or turns unhealthy."),
 ]
 
 priv const ENGINE: str = r##"<ol class="steps">
 <li><b>sign in</b><span>on Windows, Hemopod can start the engine silently. this is an option in the setup.</span></li>
 <li><b>open Hemopod</b><span>your containers are there. if the engine is off, start it from the window.</span></li>
-<li><b>close Hemopod</b><span>on Windows its icon keeps watching for crashes until you choose Quit in its menu; on macOS nothing stays behind. the engine keeps running.</span></li>
+<li><b>close Hemopod</b><span>its icon (notification area on Windows, menu bar on macOS) keeps watching for crashes until you choose Quit in its menu. the engine keeps running.</span></li>
 </ol>
 <p class="foot">on Windows, Hemopod uses a switch of Docker Desktop that Docker does not document. an update of Docker Desktop can change it. on macOS, Docker Desktop's own settings decide whether its window opens.</p>"##
 
