@@ -22,7 +22,7 @@ Click a port of a container to open it in the browser; the port of a database or
 
 "Clean up Docker", on the Disk card, shows what images, volumes and build cache take up. It clears the build cache, deletes images that no container uses, and deletes unused local volumes after you type `delete` to confirm. It never forces a delete.
 
-On Windows, Hemopod keeps watching after you close its window: its icon stays in the notification area, and it tells you when a container crashes, runs out of memory, keeps restarting or turns unhealthy. Containers that you stop yourself are not reported. Turn this off in the icon's menu, or choose Quit Hemopod there to end it.
+On Windows and macOS, Hemopod keeps watching after you close its window: its icon stays in the notification area on Windows and the menu bar on macOS, and it tells you when a container crashes, runs out of memory, keeps restarting or turns unhealthy. Containers that you stop yourself are not reported. Turn this off in the icon's menu, or choose Quit Hemopod there to end it.
 
 | Home | One container |
 | --- | --- |
@@ -35,7 +35,7 @@ Hemopod replaces Docker Desktop's window, not its engine. Docker Desktop stays i
 | | Docker Desktop's window | Hemopod |
 | --- | --- | --- |
 | Memory of the window, 34 containers running¹ | about 800 MB, 4 processes | about 145 MB, 1 process |
-| Memory once you close it | stays in the background until you quit Docker Desktop, which also stops the engine | about 40 MB on Windows while its icon keeps watching, none if you quit it or turn that off; none on macOS. The engine keeps running |
+| Memory once you close it | stays in the background until you quit Docker Desktop, which also stops the engine | about 40 MB on Windows while its icon keeps watching (the menu bar icon on macOS keeps watching too), none if you quit it or turn that off. The engine keeps running |
 | Built with | Electron | native code, drawn with Direct3D 12 (Metal on macOS) |
 | Start the engine at sign-in | yes, with its window processes | yes, with no window process (Windows only) |
 | Containers by Compose project | yes | yes |
